@@ -81,9 +81,11 @@ func (r *secretStoreResource) ValidateConfig(ctx context.Context, req resource.V
 	if resp.Diagnostics.HasError() || cfg.Secrets.IsNull() || cfg.Secrets.IsUnknown() {
 		return
 	}
-	var secrets map[string]string
-	resp.Diagnostics.Append(cfg.Secrets.ElementsAs(ctx, &secrets, false)...)
-	for name := range secrets {
+	// A value Terraform has not resolved yet (for example var.db_password) is
+	// unknown inside an otherwise known map, and map[string]string cannot hold
+	// it. Only the names are checked here, and a map's keys are always known,
+	// so read them from the elements directly instead of converting the map.
+	for name := range cfg.Secrets.Elements() {
 		if !secretNameRe.MatchString(name) {
 			resp.Diagnostics.AddAttributeError(path.Root("secrets"),
 				"Invalid secret name",

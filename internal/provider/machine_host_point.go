@@ -610,7 +610,17 @@ func validateEgressConfig(ctx context.Context, all types.Bool, rules types.List,
 		}
 		if !ports.IsNull() && !ports.IsUnknown() {
 			var raw []string
-			diags.Append(ports.ElementsAs(ctx, &raw, false)...)
+			// An entry Terraform has not resolved yet (for example var.port) is
+			// unknown inside an otherwise known list, and []string cannot hold
+			// it: check the entries from the elements directly instead of
+			// converting, skipping the ones that are still unknown.
+			for _, elem := range ports.Elements() {
+				s, ok := elem.(types.String)
+				if !ok || s.IsNull() || s.IsUnknown() {
+					continue
+				}
+				raw = append(raw, s.ValueString())
+			}
 			if len(raw) > 0 && proto.ValueString() == "icmp" {
 				diags.AddAttributeError(where.AtName("ports"), "Invalid egress ports",
 					"icmp has no ports.")
