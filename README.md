@@ -105,8 +105,7 @@ cd examples/demo && terraform apply
 
 ## Demo
 
-A 54-second terminal-style walkthrough ([`demo.mp4`](https://github.com/munirlv1/terraform-provider-virtax/releases/download/v0.3.8/demo.mp4),
-also in the repository root):
+A 54-second terminal-style walkthrough ([`demo.mp4`](https://github.com/munirlv1/terraform-provider-virtax/releases/download/v0.3.8/demo.mp4)):
 
 https://github.com/user-attachments/assets/d1f899ba-a2a4-4070-a13a-41d92b1a1c23
 
