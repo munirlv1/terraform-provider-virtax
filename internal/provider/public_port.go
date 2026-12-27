@@ -1,0 +1,247 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+)
+
+type publicPortResource struct{ baseResource }
+
+type publicPortModel struct {
+	ID         types.String `tfsdk:"id"`
+	Range      types.String `tfsdk:"range"`
+	Protocol   types.String `tfsdk:"protocol"`
+	Address    types.String `tfsdk:"address"`
+	Port       types.Int64  `tfsdk:"port"`
+	MachineID  types.String `tfsdk:"machine_id"`
+	Net        types.String `tfsdk:"net"`
+	TargetPort types.Int64  `tfsdk:"target_port"`
+	From       types.List   `tfsdk:"from"`
+	describedModel
+}
+
+func NewPublicPortResource() resource.Resource { return &publicPortResource{} }
+
+func (r *publicPortResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_public_port"
+}
+
+func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
+	resp.Schema = schema.Schema{
+		Description: "A public port (port forward) allocated from a cluster port range and routed to a " +
+			"machine's net port. Release on destroy returns it to its range.",
+		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
+			"id": idAttr(),
+			"range": schema.StringAttribute{
+				Required:      true,
+				PlanModifiers: replace,
+				Description:   "Name of the cluster's port range, e.g. from `vx range list`.",
+			},
+			"protocol": schema.StringAttribute{
+				Optional:      true,
+				Computed:      true,
+				Default:       stringdefault.StaticString("tcp"),
+				PlanModifiers: replace,
+				Validators:    []validator.String{oneOfString{"tcp", "udp"}},
+				Description:   "\"tcp\" or \"udp\".",
+			},
+			"address": schema.StringAttribute{
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{keepStateUnlessConfigured{}, stringplanmodifier.RequiresReplace()},
+				Validators:    []validator.String{nonEmptyString{hint: "omit address to have the cluster pick one"}},
+				Description:   "Outside address in the range. Omit to have the cluster pick one; an empty string is rejected.",
+			},
+			"port": schema.Int64Attribute{
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Int64{keepStateUnlessConfigured{}, int64planmodifier.RequiresReplace()},
+				Validators:    []validator.Int64{intBetween{1, 65535}},
+				Description:   "Outside port. Omit to have the cluster allocate a free port from the range.",
+			},
+			"machine_id": schema.StringAttribute{
+				Optional:    true,
+				Description: "Machine the port routes to. Changing it re-points in place.",
+			},
+			"net": schema.StringAttribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     stringdefault.StaticString("net0"),
+				Description: "Net device name on the machine.",
+			},
+			"target_port": schema.Int64Attribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(80),
+				Validators:  []validator.Int64{intBetween{1, 65535}},
+				Description: "Port inside the machine.",
+			},
+			"from": schema.ListAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "Address blocks allowed to reach the port; empty means everyone.",
+			},
+		}),
+	}
+}
+
+func (r *publicPortResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+func publicPortState(ctx context.Context, p *client.PublicPort, prior *publicPortModel) publicPortModel {
+	out := publicPortModel{
+		ID:       types.StringValue(p.ID),
+		Range:    types.StringValue(p.Range),
+		Protocol: types.StringValue(p.Protocol),
+		Address:  optionalString(p.Address),
+		Port:     types.Int64Value(int64(p.Port)),
+		describedModel: describedModel{
+			Name:   types.StringValue(p.Name),
+			Labels: labelsValue(ctx, p.Labels),
+			Tags:   listValue(p.Tags),
+		},
+	}
+	if prior != nil {
+		out.describedModel = out.describedModel.adoptEmpty(prior.describedModel)
+		out.From = adoptEmptyList(listValue(p.From), prior.From)
+	} else {
+		out.From = listValue(p.From)
+	}
+	if p.Target != nil {
+		out.MachineID = optionalString(p.Target.MachineID)
+		out.Net = optionalString(p.Target.Net)
+		out.TargetPort = types.Int64Value(int64(p.Target.Port))
+	} else {
+		// No target from the API means the port is detached: null only
+		// machine_id, so the detach still shows. net and target_port stay as
+		// the plan has them (the schema defaults them), or state could never
+		// match a targetless port.
+		out.MachineID = types.StringNull()
+		if prior != nil {
+			out.Net, out.TargetPort = prior.Net, prior.TargetPort
+			out.MachineID = adoptEmptyString(out.MachineID, prior.MachineID)
+		}
+		if out.Net.IsNull() {
+			// An import has only the ID in state, so seed the schema defaults:
+			// the plan carries them, and the port is not replaced for them.
+			out.Net, out.TargetPort = types.StringValue("net0"), types.Int64Value(80)
+		}
+	}
+	return out
+}
+
+func portTargetFromModel(plan publicPortModel) *client.PortTarget {
+	if emptyString(plan.MachineID) {
+		return nil
+	}
+	return &client.PortTarget{
+		MachineID: plan.MachineID.ValueString(),
+		Net:       plan.Net.ValueString(),
+		Port:      uint32(plan.TargetPort.ValueInt64()),
+	}
+}
+
+func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan publicPortModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	protocol := plan.Protocol.ValueString()
+	if protocol != "tcp" && protocol != "udp" {
+		resp.Diagnostics.AddError("Invalid protocol", fmt.Sprintf("protocol %q is not tcp or udp", protocol))
+		return
+	}
+	spec := client.PublicPortSpec{
+		Range:     plan.Range.ValueString(),
+		Protocol:  protocol,
+		Address:   plan.Address.ValueString(),
+		Target:    portTargetFromModel(plan),
+		From:      listStrings(ctx, plan.From, &resp.Diagnostics),
+		Described: plan.toClient(ctx, &resp.Diagnostics),
+	}
+	if !plan.Port.IsNull() && !plan.Port.IsUnknown() {
+		spec.Port = uint32(plan.Port.ValueInt64())
+	}
+	p, err := r.client.AllocatePort(ctx, spec)
+	if p != nil {
+		resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &plan))...)
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Allocate public port failed", err.Error())
+	}
+}
+
+func (r *publicPortResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state publicPortModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	read(ctx, state.ID.ValueString(), r.client.GetPort, "Read public port failed",
+		readState{&resp.Diagnostics, resp.State.RemoveResource, func(v any) diag.Diagnostics {
+			return resp.State.Set(ctx, v.(publicPortModel))
+		}}, func(p *client.PublicPort) any { return publicPortState(ctx, p, &state) })
+}
+
+func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state publicPortModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := plan.ID.ValueString()
+	p, err := r.client.UpdatePort(ctx, id, plan.toClient(ctx, &resp.Diagnostics))
+	if err != nil {
+		resp.Diagnostics.AddError("Update public port failed", err.Error())
+		return
+	}
+	if !plan.MachineID.Equal(state.MachineID) ||
+		plan.Net.ValueString() != state.Net.ValueString() ||
+		plan.TargetPort.ValueInt64() != state.TargetPort.ValueInt64() {
+		p, err = r.client.PointPort(ctx, id, portTargetFromModel(plan))
+		if err != nil {
+			resp.Diagnostics.AddError("Route public port failed", err.Error())
+			return
+		}
+	}
+	if !plan.From.Equal(state.From) {
+		p, err = r.client.AllowPort(ctx, id, listStrings(ctx, plan.From, &resp.Diagnostics))
+		if err != nil {
+			resp.Diagnostics.AddError("Allow public port failed", err.Error())
+			return
+		}
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &plan))...)
+}
+
+func (r *publicPortResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state publicPortModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	trackedDelete(ctx, state.ID.ValueString(), r.client.ReleasePort, "Release public port failed", &resp.Diagnostics)
+}
+
+func (r *publicPortResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	importByNameOrID(ctx, "public port", req.ID, r.client.ListPorts,
+		func(v *client.PublicPort) string { return v.ID },
+		func(v *client.PublicPort) string { return v.Name }, resp)
+}

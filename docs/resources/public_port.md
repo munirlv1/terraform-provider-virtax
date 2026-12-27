@@ -1,0 +1,58 @@
+---
+page_title: "virtax_public_port Resource - virtax"
+description: |-
+  A public port allocated from a cluster port range and routed to a machine's net port.
+---
+
+# virtax_public_port
+
+A public port (port forward) allocated from a cluster port range and routed to
+a machine's net port. Release on destroy returns the port to its range.
+
+## Example Usage
+
+```terraform
+resource "virtax_public_port" "http" {
+  range       = "ports"
+  protocol    = "tcp"
+  machine_id  = virtax_machine.web.id
+  net         = "net0"
+  target_port = 80
+
+  # Optional: restrict who may reach the port. Empty allows everyone.
+  from = ["203.0.113.0/24"]
+
+  labels = { service = "web" }
+}
+```
+
+## Schema
+
+### Required
+
+- `range` (String) Name of the cluster's port range, e.g. from `vx range list`. Forces replacement when changed.
+
+### Optional
+
+- `protocol` (String) `tcp` or `udp`. Defaults to `tcp`. Forces replacement when changed.
+- `address` (String) Outside address in the range. Omit to have the cluster pick one; an empty string is rejected at plan time, or at apply when the value was not known at plan and resolves to empty. Forces replacement when changed.
+- `port` (Number) Outside port. Omit to have the cluster allocate a free port from the range. Changing it forces replacement.
+- `machine_id` (String) Machine the port routes to. Changing it re-points in place; clearing it detaches the port (it routes nowhere) while `net` and `target_port` keep their values, so a targetless port plans clean.
+- `net` (String) Net device name on the machine. Defaults to `net0`.
+- `target_port` (Number) Port inside the machine, 1–65535. Defaults to `80`.
+- `from` (List of String) Address blocks allowed to reach the port; empty means everyone.
+- `name` (String) Name of the port. The cluster assigns one when omitted.
+- `labels` (Map of String) Labels as key/value pairs.
+- `tags` (List of String) Tags.
+
+### Read-Only
+
+- `id` (String) Public port ID, e.g. `prt_…`.
+
+## Import
+
+Import a public port by ID:
+
+```shell
+terraform import virtax_public_port.http prt_...
+```

@@ -1,0 +1,51 @@
+---
+page_title: "virtax_registry_credential Resource - virtax"
+description: |-
+  A registry sign-in the cluster uses to pull private images; its password is a secret in a store.
+---
+
+# virtax_registry_credential
+
+A sign-in for a registry of private images. The password is not held here: it
+points at a secret in a `virtax_secret_store`, so no password is ever in plans
+or state.
+
+## Example Usage
+
+```terraform
+resource "virtax_registry_credential" "ghcr" {
+  registry     = "ghcr.io"
+  username     = "ci"
+  secret_store = virtax_secret_store.app.id
+  secret_name  = "API_KEY"
+  name         = "ghcr-pull"
+}
+```
+
+## Schema
+
+### Required
+
+- `registry` (String) Registry as its images' names begin, e.g. `ghcr.io`. Forces replacement when changed.
+- `username` (String) The user to sign in as. The cluster requires one, so an empty value is rejected at plan time, or at apply when the value was not known at plan and resolves to empty (the API treats an empty username as a missing field).
+- `secret_store` (String) ID of the store that holds the password secret.
+- `secret_name` (String) Name of the password secret in that store.
+
+### Optional
+
+- `name` (String) Name of the credential.
+- `labels` (Map of String) Labels.
+- `tags` (List of String) Tags.
+
+### Read-Only
+
+- `id` (String) Credential ID, e.g. `rgc_…`.
+
+## Import
+
+Import by ID or by name:
+
+```shell
+terraform import virtax_registry_credential.ghcr rgc_...
+terraform import virtax_registry_credential.ghcr ghcr-pull
+```

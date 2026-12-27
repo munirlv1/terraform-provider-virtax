@@ -1,0 +1,70 @@
+# GoReleaser configuration for terraform-provider-virtax.
+#
+# Standard HashiCorp Terraform provider packaging: one zip per supported
+# target, a SHA256SUMS file, and detached GPG signatures over the checksums
+# (required by the Terraform Registry). Signing is performed by GoReleaser
+# using the GPG key supplied by the release workflow secrets.
+version: 2
+
+project_name: terraform-provider-virtax
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: terraform-provider-virtax
+    binary: '{{ .ProjectName }}_v{{ .Version }}'
+    env:
+      - CGO_ENABLED=0
+    mod_timestamp: '{{ .CommitTimestamp }}'
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: darwin
+        goarch: '386'
+      - goos: linux
+        goarch: '386'
+
+archives:
+  - id: terraform-provider-virtax
+    builds:
+      - terraform-provider-virtax
+    format: zip
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: '{{ .ProjectName }}_{{ .Version }}_SHA256SUMS'
+  algorithm: sha256
+
+signs:
+  - artifacts: checksum
+    args:
+      - "--batch"
+      - "--local-user"
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - "--output"
+      - "${signature}"
+      - "--detach-sign"
+      - "${artifact}"
+
+release:
+  # Keep releases as drafts until the maintainer publishes them; the
+  # Terraform Registry consumes published GitHub releases.
+  draft: true
+  prerelease: auto
+
+changelog:
+  disable: true

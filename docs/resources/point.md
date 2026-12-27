@@ -1,0 +1,47 @@
+---
+page_title: "virtax_point Resource - virtax"
+description: |-
+  A point captured from a machine: memory and disks marked together, ready to fork new machines from.
+---
+
+# virtax_point
+
+A point captured from a machine: memory and disks marked together, ready to
+fork new machines from (use `virtax_machine.point_id`). Creation waits until
+the point is ready.
+
+## Example Usage
+
+```terraform
+resource "virtax_point" "snap" {
+  name       = "before-upgrade"
+  machine_id = virtax_machine.web.id
+  labels     = { purpose = "rollback" }
+}
+```
+
+## Schema
+
+### Required
+
+- `machine_id` (String) Machine to capture. It must be running, paused, or hibernated. Forces replacement when changed.
+
+### Optional
+
+- `name` (String) Name of the point. The cluster assigns one when omitted.
+- `pinned` (Boolean) Keep the point on every worker of its architecture (`Point/Pin`), so a fork starts without moving first. Defaults to `false`; toggling is an in-place update.
+- `labels` (Map of String) Labels as key/value pairs. A point captured from a labeled machine inherits its labels; keep them by leaving this unset.
+- `tags` (List of String) Tags, kept when omitted.
+
+### Read-Only
+
+- `id` (String) Point ID, e.g. `pnt_…`.
+- `ready` (Boolean) Whether the point is ready.
+
+## Import
+
+Import a point by ID:
+
+```shell
+terraform import virtax_point.snap pnt_...
+```

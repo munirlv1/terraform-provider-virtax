@@ -1,0 +1,66 @@
+---
+page_title: "virtax_ssh_key Resource - virtax"
+description: |-
+  A public SSH key authorized at a virtax SSH gateway, so it may sign in to the gateway's machine.
+---
+
+# virtax_ssh_key
+
+A public key authorized at an SSH gateway (`vx gateway create`). A gateway
+keeps each public key once and refuses a second copy, so where the key is
+already there the resource adopts it as the cluster has it. `users` and `name`
+are fixed when a key is authorized, so a configuration that differs from the
+adopted key's replaces the key on the next apply. Destroying the resource
+revokes the key (`Gateway/Revoke`).
+
+Read looks the key up among the gateway's keys by its public key and refreshes
+`id`, `fingerprint`, `users` and `name` from the cluster, so a key revoked with
+`vx gateway revoke` drops from state and the next plan recreates it.
+
+## Example Usage
+
+```terraform
+resource "virtax_ssh_key" "deploy" {
+  gateway_id = "gtw_..."
+  public_key = file("~/.ssh/id_ed25519.pub")
+  users      = ["ubuntu"]
+  name       = "deploy"
+}
+```
+
+## Schema
+
+### Required
+
+- `gateway_id` (String) ID of the SSH gateway. Forces replacement when changed.
+- `public_key` (String) The key, as in `id_ed25519.pub` (`ssh-ed25519 AAAA… comment`). Forces replacement when changed; a trailing newline from `file()` does not.
+
+### Optional
+
+- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement: on a key the gateway already had the first apply adopts the cluster's users and the next one replaces the key.
+- `name` (String) What to call the key. As with `users`, fixed when the key is authorized; changing it forces replacement. `name = ""` is the cluster's no-name and is kept in state.
+
+### Read-Only
+
+- `id` (String) The key's ID at the gateway, e.g. `shk_…`, as the cluster reports it (import gets the real one).
+- `fingerprint` (String) The key's SHA256 fingerprint, as the cluster reports it.
+
+## Import
+
+A key is known by its gateway and its public key text, or by its gateway and
+its `shk_` id, given as `GATEWAY_ID|KEY` (a `:` works too):
+
+```shell
+terraform import virtax_ssh_key.deploy 'gtw_...|ssh-ed25519 AAAA... deploy'
+terraform import virtax_ssh_key.deploy 'gtw_...|shk_...'
+```
+
+The import lists the gateway's keys (`Gateway/Get`) to find the key, writes
+the cluster's real `shk_` id, fingerprint, users and name, and the next plan
+is empty. A gateway that keeps more than one copy of a key cannot be imported
+by its text; give the `shk_` id instead.
+
+An import holds no value for an explicitly empty `users = []` or `name = ""`,
+because the cluster reports no users or name for those: that import plans one
+in-place update that writes the empty value to state, never a replacement,
+and the next plan is clean.

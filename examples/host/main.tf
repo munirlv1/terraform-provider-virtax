@@ -1,0 +1,26 @@
+terraform {
+  required_providers {
+    virtax = {
+      source = "munirlv1/virtax"
+    }
+  }
+}
+
+provider "virtax" {}
+
+variable "hostname" {
+  type        = string
+  description = "A name managed by the cluster's DNS zone, or one you point at the host's DNS addresses yourself."
+}
+
+# Route the hostname to a machine's port. Creating a host waits for its
+# certificate and for the name to resolve, so the cluster needs a hosted zone
+# (or you must point the name at the address the host reports).
+#
+# resource "virtax_host" "app" {
+#   hostname   = var.hostname
+#   machine_id = "mch_..."
+#   port       = 80
+#   mode       = "http"
+#   wakes      = true
+# }

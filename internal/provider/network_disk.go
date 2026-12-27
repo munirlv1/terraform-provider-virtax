@@ -1,0 +1,360 @@
+package provider
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+)
+
+// --- virtax_network ---
+
+type networkResource struct{ baseResource }
+
+type networkModel struct {
+	ID    types.String `tfsdk:"id"`
+	Range types.String `tfsdk:"range"`
+	describedModel
+}
+
+func NewNetworkResource() resource.Resource { return &networkResource{} }
+
+func (r *networkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_network"
+}
+
+func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "A virtax network machines attach net devices to.",
+		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
+			"id": idAttr(),
+			"range": schema.StringAttribute{
+				Optional: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+				Description: "IPv4 block (address/prefix, e.g. 10.30.0.0/24) net devices on this " +
+					"network are addressed from. When not given the cluster picks addresses itself. " +
+					"Fixed at creation.",
+			},
+		}),
+	}
+}
+
+func (r *networkResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+func networkState(ctx context.Context, n *client.Network, prior *networkModel) networkModel {
+	m := networkModel{
+		ID: types.StringValue(n.ID),
+		describedModel: describedModel{
+			Name:   types.StringValue(n.Name),
+			Labels: labelsValue(ctx, n.Labels),
+			Tags:   listValue(n.Tags),
+		},
+	}
+	if prior != nil {
+		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+	}
+	if n.Range != "" {
+		m.Range = types.StringValue(n.Range)
+	} else if prior != nil {
+		m.Range = prior.Range
+	} else {
+		m.Range = types.StringNull()
+	}
+	return m
+}
+
+func (r *networkResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan networkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	n, err := r.client.CreateNetwork(ctx, plan.Range.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	if err != nil {
+		resp.Diagnostics.AddError("Create network failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, networkState(ctx, n, &plan))...)
+}
+
+func (r *networkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state networkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	read(ctx, state.ID.ValueString(), r.client.GetNetwork, "Read network failed",
+		readState{&resp.Diagnostics, resp.State.RemoveResource, func(v any) diag.Diagnostics {
+			return resp.State.Set(ctx, v.(networkModel))
+		}}, func(n *client.Network) any { return networkState(ctx, n, &state) })
+}
+
+func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan networkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	n, err := r.client.UpdateNetwork(ctx, plan.ID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	if err != nil {
+		resp.Diagnostics.AddError("Update network failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, networkState(ctx, n, &plan))...)
+}
+
+func (r *networkResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state networkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := r.client.RemoveNetwork(ctx, state.ID.ValueString()); err != nil && !gone(err) {
+		resp.Diagnostics.AddError("Delete network failed", err.Error())
+	}
+}
+
+func (r *networkResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	importByNameOrID(ctx, "network", req.ID, r.client.ListNetworks,
+		func(v *client.Network) string { return v.ID },
+		func(v *client.Network) string { return v.Name }, resp)
+}
+
+// --- virtax_disk ---
+
+type diskResource struct{ baseResource }
+
+type diskModel struct {
+	ID           types.String `tfsdk:"id"`
+	SizeBytes    types.Int64  `tfsdk:"size_bytes"`
+	Image        types.String `tfsdk:"image"`
+	URL          types.String `tfsdk:"url"`
+	CopyOf       types.String `tfsdk:"copy_of"`
+	Ready        types.Bool   `tfsdk:"ready"`
+	Architecture types.String `tfsdk:"architecture"`
+	Pinned       types.Bool   `tfsdk:"pinned"`
+	describedModel
+}
+
+func NewDiskResource() resource.Resource { return &diskResource{} }
+
+func (r *diskResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_disk"
+}
+
+func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "A virtax disk: empty, made from an OCI image, from a raw image URL, or a copy of " +
+			"another disk. Creation waits until the disk is ready. Exactly one of size_bytes, image, " +
+			"url or copy_of.",
+		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
+			"id": idAttr(),
+			"size_bytes": schema.Int64Attribute{
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Int64{keepStateUnlessConfigured{}},
+				Validators:    []validator.Int64{intBetween{1, 1<<63 - 1}},
+				Description: "Size in bytes of an empty disk. On an existing disk it can only grow " +
+					"(Disk/Grow); shrinking is an error. Computed for image/url/copy disks.",
+			},
+			"image": schema.StringAttribute{
+				Optional:      true,
+				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
+				Description: "OCI image to make the disk from, e.g. docker.io/library/nginx:1.29. A value that is " +
+					"not known at plan time (one that depends on a resource made in the same apply) plans the " +
+					"replacement too, so the apply does not fail with an inconsistent plan.",
+			},
+			"url": schema.StringAttribute{
+				Optional:      true,
+				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
+				Description: "Public URL serving a raw disk image, held byte for byte. A value that is not known " +
+					"at plan time plans the replacement too, as for image.",
+			},
+			"copy_of": schema.StringAttribute{
+				Optional:      true,
+				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
+				Description: "ID of a disk to copy (shares its layers, writes to its own). A value that is not " +
+					"known at plan time plans the replacement too, as for image.",
+			},
+			"ready": schema.BoolAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+			},
+			"architecture": schema.StringAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"pinned": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				Description: "Whether the cluster keeps the disk on workers, so any worker can start a " +
+					"machine from it without fetching it first (Disk/Pin). A pinned disk is kept on " +
+					"every worker of its architecture.",
+			},
+		}),
+	}
+}
+
+func (r *diskResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+// ValidateConfig enforces the one source the API takes: exactly one of
+// size_bytes, image, url or copy_of.
+func (r *diskResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg diskModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if cfg.Image.IsUnknown() || cfg.URL.IsUnknown() || cfg.CopyOf.IsUnknown() || cfg.SizeBytes.IsUnknown() {
+		return
+	}
+	set := 0
+	for _, source := range []types.String{cfg.Image, cfg.URL, cfg.CopyOf} {
+		if !source.IsNull() && source.ValueString() != "" {
+			set++
+		}
+	}
+	if !cfg.SizeBytes.IsNull() && cfg.SizeBytes.ValueInt64() > 0 {
+		set++
+	}
+	if set != 1 {
+		resp.Diagnostics.AddError("Invalid disk source",
+			"Set exactly one of size_bytes, image, url or copy_of.")
+	}
+}
+
+func diskState(ctx context.Context, d *client.Disk, prior *diskModel) diskModel {
+	m := diskModel{
+		ID:           types.StringValue(d.ID),
+		SizeBytes:    types.Int64Value(int64(d.SizeBytes)),
+		Ready:        types.BoolValue(d.Ready),
+		Architecture: types.StringValue(d.Architecture),
+		Pinned:       types.BoolValue(d.Pinned),
+		describedModel: describedModel{
+			Name:   types.StringValue(d.Name),
+			Labels: labelsValue(ctx, d.Labels),
+			Tags:   listValue(d.Tags),
+		},
+	}
+	if prior != nil {
+		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+	}
+	if prior != nil {
+		m.Image, m.URL, m.CopyOf = prior.Image, prior.URL, prior.CopyOf
+	} else {
+		m.Image, m.URL, m.CopyOf = types.StringNull(), types.StringNull(), types.StringNull()
+	}
+	return m
+}
+
+func (r *diskResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan diskModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	src := client.DiskSource{
+		Image:  plan.Image.ValueString(),
+		URL:    plan.URL.ValueString(),
+		CopyOf: plan.CopyOf.ValueString(),
+	}
+	if !plan.SizeBytes.IsNull() && !plan.SizeBytes.IsUnknown() {
+		src.SizeBytes = uint64(plan.SizeBytes.ValueInt64())
+	}
+	d, err := r.client.CreateDisk(ctx, src, plan.toClient(ctx, &resp.Diagnostics))
+	if d != nil && err == nil && plan.Pinned.ValueBool() {
+		pinned, perr := r.client.PinDisk(ctx, d.ID, nil)
+		if perr != nil {
+			err = perr
+		} else {
+			d = pinned
+		}
+	}
+	if d != nil {
+		// Keep the disk in state even when it failed to become ready,
+		// so destroy can clean it up instead of leaking it.
+		resp.Diagnostics.Append(resp.State.Set(ctx, diskState(ctx, d, &plan))...)
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Create disk failed", err.Error())
+	}
+}
+
+func (r *diskResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state diskModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	read(ctx, state.ID.ValueString(), r.client.GetDisk, "Read disk failed",
+		readState{&resp.Diagnostics, resp.State.RemoveResource, func(v any) diag.Diagnostics {
+			return resp.State.Set(ctx, v.(diskModel))
+		}}, func(d *client.Disk) any { return diskState(ctx, d, &state) })
+}
+
+func (r *diskResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state diskModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	if err != nil {
+		resp.Diagnostics.AddError("Update disk failed", err.Error())
+		return
+	}
+	if plan.SizeBytes.ValueInt64() > int64(d.SizeBytes) {
+		d, err = r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(plan.SizeBytes.ValueInt64()))
+		if err != nil {
+			resp.Diagnostics.AddError("Grow disk failed", err.Error())
+			return
+		}
+	} else if plan.SizeBytes.ValueInt64() < state.SizeBytes.ValueInt64() {
+		resp.Diagnostics.AddError("Disk cannot shrink",
+			"size_bytes is smaller than the disk; virtax disks only grow.")
+		return
+	}
+	if plan.Pinned.ValueBool() != d.Pinned {
+		if plan.Pinned.ValueBool() {
+			d, err = r.client.PinDisk(ctx, plan.ID.ValueString(), nil)
+		} else {
+			d, err = r.client.UnpinDisk(ctx, plan.ID.ValueString())
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Change disk pin failed", err.Error())
+			return
+		}
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, diskState(ctx, d, &plan))...)
+}
+
+func (r *diskResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state diskModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	trackedDelete(ctx, state.ID.ValueString(), r.client.RemoveDisk, "Delete disk failed", &resp.Diagnostics)
+}
+
+func (r *diskResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	importByNameOrID(ctx, "disk", req.ID, r.client.ListDisks,
+		func(v *client.Disk) string { return v.ID },
+		func(v *client.Disk) string { return v.Name }, resp)
+}

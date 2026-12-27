@@ -1,0 +1,330 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+)
+
+type baseDataSource struct {
+	client client.Client
+}
+
+func (d *baseDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+	d.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+func lookupMatching(id, name types.String) (*client.Matching, error) {
+	hasID := !emptyString(id)
+	hasName := !emptyString(name)
+	if hasID == hasName {
+		return nil, fmt.Errorf("give exactly one of id or name")
+	}
+	if hasID {
+		return nil, nil
+	}
+	return &client.Matching{Name: name.ValueString()}, nil
+}
+
+func oneMatch[T any](items []T, kind, query string, idOf func(T) string, nameOf func(T) string) (T, error) {
+	var zero T
+	if len(items) == 0 {
+		return zero, fmt.Errorf("no %s matches %s", kind, query)
+	}
+	if len(items) > 1 {
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, idOf(item))
+		}
+		return zero, fmt.Errorf("more than one %s matches %s (%s); use id", kind, query, fmt.Sprint(ids))
+	}
+	return items[0], nil
+}
+
+// lookup resolves a data source's id-or-name config to exactly one object:
+// Get by id, or list by name and take the single match. A missing or doubled
+// id/name is reported as "Invalid <kind> lookup"; only the API failure is
+// returned, for the caller to report as "Read <kind> failed".
+func lookup[T any](ctx context.Context, c client.Client, id, name types.String,
+	get func(context.Context, string) (T, error),
+	list func(context.Context, *client.Matching) ([]T, error),
+	kind string, idOf, nameOf func(T) string, diags *diag.Diagnostics) (T, error) {
+	var zero T
+	matching, err := lookupMatching(id, name)
+	if err != nil {
+		diags.AddError("Invalid "+kind+" lookup", err.Error())
+		return zero, err
+	}
+	if !emptyString(id) {
+		return get(ctx, id.ValueString())
+	}
+	items, err := list(ctx, matching)
+	if err != nil {
+		return zero, err
+	}
+	return oneMatch(items, kind, fmt.Sprintf("name %q", name.ValueString()), idOf, nameOf)
+}
+
+// --- virtax_machine ---
+
+type machineDataSource struct{ baseDataSource }
+
+type machineDataSourceModel struct {
+	ID          types.String `tfsdk:"id"`
+	LookupName  types.String `tfsdk:"name"`
+	DiskID      types.String `tfsdk:"disk_id"`
+	PointID     types.String `tfsdk:"point_id"`
+	Kind        types.String `tfsdk:"kind"`
+	CPUs        types.Int64  `tfsdk:"cpus"`
+	MemoryBytes types.Int64  `tfsdk:"memory_bytes"`
+	NetworkID   types.String `tfsdk:"network_id"`
+	Phase       types.String `tfsdk:"phase"`
+	On          types.String `tfsdk:"on"`
+	IPAddress   types.String `tfsdk:"ip_address"`
+	Labels      types.Map    `tfsdk:"labels"`
+	Tags        types.List   `tfsdk:"tags"`
+}
+
+func NewMachineDataSource() datasource.DataSource { return &machineDataSource{} }
+
+func (d *machineDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_machine"
+}
+
+func (d *machineDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax machine by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":           schema.StringAttribute{Optional: true, Computed: true, Description: "Machine ID. Give this or name."},
+			"name":         schema.StringAttribute{Optional: true, Computed: true, Description: "Machine name to match. Give this or id."},
+			"disk_id":      schema.StringAttribute{Computed: true},
+			"point_id":     schema.StringAttribute{Computed: true},
+			"kind":         schema.StringAttribute{Computed: true},
+			"cpus":         schema.Int64Attribute{Computed: true},
+			"memory_bytes": schema.Int64Attribute{Computed: true},
+			"network_id":   schema.StringAttribute{Computed: true},
+			"phase":        schema.StringAttribute{Computed: true},
+			"on":           schema.StringAttribute{Computed: true},
+			"ip_address":   schema.StringAttribute{Computed: true},
+			"labels":       schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":         schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *machineDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg machineDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	m, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetMachine, d.client.ListMachines,
+		"machine", func(v *client.Machine) string { return v.ID }, func(v *client.Machine) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read machine failed", err.Error())
+		return
+	}
+	out := machineDataSourceModel{
+		ID:          types.StringValue(m.ID),
+		LookupName:  types.StringValue(m.Name),
+		DiskID:      optionalString(m.BootDiskID),
+		PointID:     optionalString(m.FromPoint),
+		Kind:        types.StringValue(m.Kind),
+		CPUs:        types.Int64Value(int64(m.CPUs)),
+		MemoryBytes: types.Int64Value(int64(m.MemoryBytes)),
+		NetworkID:   optionalString(m.NetworkID),
+		Phase:       types.StringValue(m.Phase),
+		On:          optionalString(m.On),
+		IPAddress:   optionalString(m.NetAddress),
+		Labels:      labelsValue(ctx, m.Labels),
+		Tags:        listValue(m.Tags),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+}
+
+// --- virtax_network ---
+
+type networkDataSource struct{ baseDataSource }
+
+type networkDataSourceModel struct {
+	ID         types.String `tfsdk:"id"`
+	LookupName types.String `tfsdk:"name"`
+	Range      types.String `tfsdk:"range"`
+	Labels     types.Map    `tfsdk:"labels"`
+	Tags       types.List   `tfsdk:"tags"`
+}
+
+func NewNetworkDataSource() datasource.DataSource { return &networkDataSource{} }
+
+func (d *networkDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_network"
+}
+
+func (d *networkDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax network by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":     schema.StringAttribute{Optional: true, Computed: true, Description: "Network ID. Give this or name."},
+			"name":   schema.StringAttribute{Optional: true, Computed: true, Description: "Network name to match. Give this or id."},
+			"range":  schema.StringAttribute{Computed: true},
+			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *networkDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg networkDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	n, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetNetwork, d.client.ListNetworks,
+		"network", func(v *client.Network) string { return v.ID }, func(v *client.Network) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read network failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, networkDataSourceModel{
+		ID:         types.StringValue(n.ID),
+		LookupName: types.StringValue(n.Name),
+		Range:      optionalString(n.Range),
+		Labels:     labelsValue(ctx, n.Labels),
+		Tags:       listValue(n.Tags),
+	})...)
+}
+
+// --- virtax_disk ---
+
+type diskDataSource struct{ baseDataSource }
+
+type diskDataSourceModel struct {
+	ID           types.String `tfsdk:"id"`
+	LookupName   types.String `tfsdk:"name"`
+	SizeBytes    types.Int64  `tfsdk:"size_bytes"`
+	Ready        types.Bool   `tfsdk:"ready"`
+	Architecture types.String `tfsdk:"architecture"`
+	Labels       types.Map    `tfsdk:"labels"`
+	Tags         types.List   `tfsdk:"tags"`
+}
+
+func NewDiskDataSource() datasource.DataSource { return &diskDataSource{} }
+
+func (d *diskDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_disk"
+}
+
+func (d *diskDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax disk by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":           schema.StringAttribute{Optional: true, Computed: true, Description: "Disk ID. Give this or name."},
+			"name":         schema.StringAttribute{Optional: true, Computed: true, Description: "Disk name to match. Give this or id."},
+			"size_bytes":   schema.Int64Attribute{Computed: true},
+			"ready":        schema.BoolAttribute{Computed: true},
+			"architecture": schema.StringAttribute{Computed: true},
+			"labels":       schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":         schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *diskDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg diskDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	disk, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetDisk, d.client.ListDisks,
+		"disk", func(v *client.Disk) string { return v.ID }, func(v *client.Disk) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read disk failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, diskDataSourceModel{
+		ID:           types.StringValue(disk.ID),
+		LookupName:   types.StringValue(disk.Name),
+		SizeBytes:    types.Int64Value(int64(disk.SizeBytes)),
+		Ready:        types.BoolValue(disk.Ready),
+		Architecture: optionalString(disk.Architecture),
+		Labels:       labelsValue(ctx, disk.Labels),
+		Tags:         listValue(disk.Tags),
+	})...)
+}
+
+// --- virtax_point ---
+
+type pointDataSource struct{ baseDataSource }
+
+type pointDataSourceModel struct {
+	ID         types.String `tfsdk:"id"`
+	LookupName types.String `tfsdk:"name"`
+	MachineID  types.String `tfsdk:"machine_id"`
+	Ready      types.Bool   `tfsdk:"ready"`
+	Labels     types.Map    `tfsdk:"labels"`
+	Tags       types.List   `tfsdk:"tags"`
+}
+
+func NewPointDataSource() datasource.DataSource { return &pointDataSource{} }
+
+func (d *pointDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_point"
+}
+
+func (d *pointDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax point by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":         schema.StringAttribute{Optional: true, Computed: true, Description: "Point ID. Give this or name."},
+			"name":       schema.StringAttribute{Optional: true, Computed: true, Description: "Point name to match. Give this or id."},
+			"machine_id": schema.StringAttribute{Computed: true},
+			"ready":      schema.BoolAttribute{Computed: true},
+			"labels":     schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":       schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *pointDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg pointDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	p, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetPoint, d.client.ListPoints,
+		"point", func(v *client.Point) string { return v.ID }, func(v *client.Point) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read point failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, pointDataSourceModel{
+		ID:         types.StringValue(p.ID),
+		LookupName: types.StringValue(p.Name),
+		MachineID:  optionalString(p.Of),
+		Ready:      types.BoolValue(p.Ready),
+		Labels:     labelsValue(ctx, p.Labels),
+		Tags:       listValue(p.Tags),
+	})...)
+}

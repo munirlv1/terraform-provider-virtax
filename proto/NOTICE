@@ -1,0 +1,7 @@
+The .proto files in this directory are vendored from
+https://github.com/boxd-sh/virtax (control/api/proto, cluster/proto,
+machine/proto), where they are part of the Apache-2.0 licensed edge
+of the repository.
+
+Copyright 2026 Azin Tech Operating Company B.V.
+Licensed under the Apache License, Version 2.0.

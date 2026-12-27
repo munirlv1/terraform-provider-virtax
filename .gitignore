@@ -1,0 +1,10 @@
+# Terraform state and local overrides
+**/.terraform/
+**/.terraform.lock.hcl
+**/.terraform.tfstate.lock.info
+**/*.tfstate
+**/*.tfstate.*
+
+# Provider builds and packaging output
+/terraform-provider-virtax
+/dist/

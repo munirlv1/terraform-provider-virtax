@@ -1,0 +1,59 @@
+name: Acceptance (live cluster)
+
+# Opt-in end-to-end check against a real virtax cluster. It is manual-only
+# (workflow_dispatch) because it needs a reachable cluster and an API key;
+# it is NOT run on push or pull request. Provide the cluster and key as
+# repository secrets VIRTAX_API and VIRTAX_API_KEY before running it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.9.8'
+          terraform_wrapper: false
+
+      - name: Install vx
+        run: |
+          # vx is the virtax CLI scripts/acceptance.sh uses to verify state.
+          # Installers land in ~/.local/bin, so put that on PATH for later steps.
+          curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check vx
+        run: vx version
+
+      - name: Check jq
+        run: jq --version
+
+      - name: Build provider and write dev override
+        run: |
+          go build -o terraform-provider-virtax .
+          cat > dev.tfrc <<JSON
+          provider_installation {
+            dev_overrides { "munirlv1/virtax" = "$PWD" }
+            direct {}
+          }
+          JSON
+          echo "TF_CLI_CONFIG_FILE=$PWD/dev.tfrc" >> "$GITHUB_ENV"
+
+      - name: Acceptance
+        env:
+          VIRTAX_API: ${{ secrets.VIRTAX_API }}
+          VIRTAX_API_KEY: ${{ secrets.VIRTAX_API_KEY }}
+        run: ./scripts/acceptance.sh
