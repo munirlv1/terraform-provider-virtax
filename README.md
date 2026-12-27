@@ -103,6 +103,35 @@ export TF_CLI_CONFIG_FILE=/tmp/dev.tfrc
 cd examples/demo && terraform apply
 ```
 
+## Fork a machine from a point
+
+A point captures a machine's memory and disks. Capture happens once, when
+the point resource is created; later applies only read it back by id, and
+renaming it updates metadata in place. A fresh capture is a new point
+resource, or replacing this one.
+
+```hcl
+resource "virtax_point" "snap" {
+  name       = "snap"
+  machine_id = virtax_machine.web.id
+}
+
+resource "virtax_disk" "fork_boot" {
+  name    = "fork-boot"
+  copy_of = virtax_point.snap.boot_disk
+}
+
+resource "virtax_machine" "fork" {
+  name       = "fork"
+  point_id   = virtax_point.snap.id
+  disk_id    = virtax_disk.fork_boot.id
+  network_id = virtax_network.demo.id
+}
+```
+
+The fork boots from a copy of the point's frozen boot disk, which virtax
+0.1.22+ requires. Full example: [`examples/point-fork`](examples/point-fork).
+
 ## Demo
 
 A 54-second terminal-style walkthrough ([`demo.mp4`](https://github.com/munirlv1/terraform-provider-virtax/releases/download/v0.3.10/demo.mp4)):
