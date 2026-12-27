@@ -531,7 +531,7 @@ func importByNameOrID[T any](ctx context.Context, kind, idOrName string,
 	switch importTargetOf(kind, idOrName) {
 	case importAsUnknown:
 		resp.Diagnostics.AddError("Import "+kind+" failed",
-			fmt.Sprintf("%q is neither a %s id nor a name (names have no \"_\"): ids look like %s….", idOrName, kind, idPrefixes[kind]))
+			fmt.Sprintf("%q is neither a %s id nor a name (names have no \"_\"): ids look like %s....", idOrName, kind, idPrefixes[kind]))
 		return
 	case importAsName:
 		items, err := list(ctx, &client.Matching{Name: idOrName})

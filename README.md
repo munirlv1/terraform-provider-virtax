@@ -382,7 +382,7 @@ Import formats per resource (the `docs/resources/*.md` pages repeat each):
 ## Performance
 
 Apply time is dominated by the cluster, not the provider. On the test cluster
-(a single-node virtax 0.1.22, December 2026), a `demo` apply took roughly 19 s
+(a single-node virtax 0.1.23, December 2026), a `demo` apply took roughly 19 s
 — mostly the disk's OCI image fetch and the VM boot — and a 16-resource stack
 refreshed and planned in a fraction of a second. The provider's own RPCs are
 in the millisecond range. The provider keeps one gRPC connection (with

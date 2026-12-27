@@ -11,8 +11,8 @@ A [point](../resources/point.md) is a capture of a machine: memory and disks
 marked together, ready to fork new machines from. A
 [fork](../resources/machine.md) is a machine made from a point — it carries on
 where the captured machine left off, memory included. This guide is the
-behaviour you need to plan around; every claim below is how the provider and
-virtax 0.1.23 behave.
+behaviour you need to plan around; it was verified against the provider and
+virtax 0.1.23 in December 2026.
 
 ## Capture happens once, at create
 

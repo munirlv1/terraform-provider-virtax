@@ -38,8 +38,8 @@ terraform init && terraform apply
 
 `endpoint` and `api_key` can also be set as provider attributes. An endpoint
 that is not `https://` travels unencrypted (API key included), which is normal
-inside the cluster network; the provider warns when it sees one from outside
-that shape.
+inside the cluster network; the provider warns on every plaintext endpoint,
+in or out of the cluster network.
 
 ## Create a first machine
 
@@ -71,6 +71,9 @@ output "machine_phase" { value = virtax_machine.web.phase }
 
 ```sh
 terraform apply
+# The machine's IP lives on the cluster's network: reach it from there, or
+# route a public port to it with the public_port example. From elsewhere the
+# curl below just hangs.
 curl http://$(terraform output -raw machine_ip)
 ```
 

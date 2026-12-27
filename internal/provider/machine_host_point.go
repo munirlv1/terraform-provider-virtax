@@ -551,7 +551,9 @@ func stringList(list types.List) []string {
 
 // validateEgressConfig checks the cross-field and value constraints the API
 // enforces: egress applies to net0, egress_all and egress_rules are
-// alternatives, and each rule has an IPv4 block and valid ports.
+// alternatives, and each rule has an IPv4 block and valid ports. A value
+// Terraform has not resolved yet is skipped here and checked at apply, when
+// egressAtApply re-runs this check on the resolved configuration.
 func validateEgressConfig(ctx context.Context, all types.Bool, rules types.List, networkID types.String, diags *diag.Diagnostics) {
 	rulesConfigured := !rules.IsNull() && !rules.IsUnknown() && len(rules.Elements()) > 0
 	allConfigured := !all.IsNull() && !all.IsUnknown()
@@ -592,11 +594,17 @@ func validateEgressConfig(ctx context.Context, all types.Bool, rules types.List,
 		proto, _ := attrs["protocol"].(types.String)
 		ports, _ := attrs["ports"].(types.List)
 		where := path.Root("egress_rules").AtListIndex(i)
-		if action.IsNull() || action.IsUnknown() || (action.ValueString() != "allow" && action.ValueString() != "deny") {
+		// An action or a destination Terraform has not resolved yet (one that
+		// comes from another resource) is unknown at plan: skip it here as the
+		// protocol and ports checks do, and let the apply-time re-check of the
+		// resolved configuration refuse a bad value. The schema requires both,
+		// so a null never reaches this check.
+		if !action.IsNull() && !action.IsUnknown() &&
+			action.ValueString() != "allow" && action.ValueString() != "deny" {
 			diags.AddAttributeError(where.AtName("action"), "Invalid egress action",
 				"action must be allow or deny.")
 		}
-		if to.IsNull() || to.IsUnknown() || !validIPv4Block(to.ValueString()) {
+		if !to.IsNull() && !to.IsUnknown() && !validIPv4Block(to.ValueString()) {
 			diags.AddAttributeError(where.AtName("to"), "Invalid egress destination",
 				"to must be an IPv4 block such as 0.0.0.0/0 or 10.0.0.0/8.")
 		}

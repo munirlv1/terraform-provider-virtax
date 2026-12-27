@@ -1,4 +1,5 @@
-# The machine to route to must exist.
+# The machine to route to must exist. Its ids are placeholders: give real
+# ones (from your cluster) to apply, validate alone passes without.
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = "dsk_..."

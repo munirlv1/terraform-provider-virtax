@@ -1,5 +1,6 @@
 # The machine to route to must exist. The port range name comes from
-# `vx range list`.
+# `vx range list`. The machine's ids are placeholders: give real ones
+# (from your cluster) to apply, validate alone passes without.
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = "dsk_..."

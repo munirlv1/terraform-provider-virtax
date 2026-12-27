@@ -1,4 +1,6 @@
-# The machine to capture must exist. Capture happens once, at create.
+# The machine to capture must exist. Capture happens once, at create. Its
+# ids are placeholders: give real ones (from your cluster) to apply,
+# validate alone passes without.
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = "dsk_..."
