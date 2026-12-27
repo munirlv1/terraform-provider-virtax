@@ -110,7 +110,7 @@ also in the repository root):
 
 https://github.com/user-attachments/assets/d1f899ba-a2a4-4070-a13a-41d92b1a1c23
 
-Against a live cluster it against a live cluster it declares a network, disk, and
+Against a live cluster it declares a network, disk, and
 machine, applies, proves the machine is running with nginx answering inside
 it, shows a second plan with no changes, captures a point and forks a clone
 from it, then destroys everything and verifies the inventories are empty.
