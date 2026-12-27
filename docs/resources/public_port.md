@@ -51,8 +51,11 @@ resource "virtax_public_port" "http" {
 
 ## Import
 
-Import a public port by ID:
+Import a public port by ID or by name:
 
 ```shell
 terraform import virtax_public_port.http prt_...
+terraform import virtax_public_port.http web
 ```
+
+A name shared by more than one public port is refused; use the ID.

@@ -74,7 +74,7 @@ resource "virtax_machine" "fork" {
 ### Optional
 
 - `name` (String) Name of the machine. The cluster assigns one when omitted.
-- `disk_id` (String) Boot disk ID, e.g. from `virtax_disk`. Required unless forking with `point_id` plus a copied disk. For a fork, copy the point's own boot disk (`virtax_point.…`.boot_disk, a frozen copy taken at the capture): from 0.1.22 a fork refuses a boot disk that does not descend from the point's disk. Forces replacement when changed.
+- `disk_id` (String) Boot disk ID, e.g. from `virtax_disk`. Required unless forking with `point_id` plus a copied disk. For a fork, copy the point's own boot disk (`virtax_point.<point>.boot_disk`, a frozen copy taken at the capture): from 0.1.22 a fork refuses a boot disk that does not descend from the point's disk. Forces replacement when changed.
 - `point_id` (String) Point to fork from. The new machine carries on where the captured one left off, memory included. Forces replacement when changed; a value that is not known at plan time (one that depends on a resource made in the same apply) plans the replacement too, so the apply does not fail with an inconsistent plan.
 - `kind` (String) `oci` (container image disk) or `efi` (firmware boot). Defaults to `oci`. Ignored for a point fork, which keeps the point's kind. Forces replacement when changed.
 - `cpus` (Number) Processors. Defaults to `1` (a fork ignores it: the fork keeps the point's size). Changing it resizes the machine in place; a stopped, paused or hibernated machine is brought up for the resize and stopped again when the plan wants it stopped.
@@ -107,11 +107,14 @@ resource "virtax_machine" "fork" {
 
 ## Import
 
-Import a machine by ID:
+Import a machine by ID or by name:
 
 ```shell
 terraform import virtax_machine.web mch_...
+terraform import virtax_machine.web web
 ```
+
+A name shared by more than one machine is refused; use the ID.
 
 The machine's inside configuration (`command`, `args`, `env`, `env_secret`,
 `env_from`, `secret_files`) is read back from the cluster, leaving out values

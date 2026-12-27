@@ -326,7 +326,7 @@ func machineObjectValue(t *testing.T, object tftypes.Object, attrs map[string]tf
 	return tftypes.NewValue(object, values)
 }
 
-// GLM6: an egress_all that is not known at plan, configured on its own, plans
+// An egress_all that is not known at plan, configured on its own, plans
 // the rules as removed on a machine that holds them. The plan Terraform
 // re-makes at apply knows the value and drops the rules, so a plan that kept
 // the prior ones failed at apply as inconsistent. Rules configured next to it

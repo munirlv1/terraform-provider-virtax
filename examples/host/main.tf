@@ -10,7 +10,8 @@ provider "virtax" {}
 
 variable "hostname" {
   type        = string
-  description = "A name managed by the cluster's DNS zone, or one you point at the host's DNS addresses yourself."
+  default     = "app.example.com"
+  description = "A name managed by the cluster's DNS zone, or one you point at the host's DNS addresses yourself. Only read by the commented-out host resource below."
 }
 
 # Route the hostname to a machine's port. Creating a host waits for its

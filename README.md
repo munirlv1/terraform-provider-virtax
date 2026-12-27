@@ -6,15 +6,15 @@ If you run a [virtax](https://github.com/boxd-sh/virtax) cluster, the official
 `virtaxinstall` provider does only one thing: it renders an installer's
 cluster file. It never calls the API, so nothing it writes is a real
 resource — `terraform apply` cannot create a machine and `terraform destroy`
-cannot remove one. Virtax itself exposes a clean gRPC control plane for
-microVMs with snapshots ("points"), forks, networks, disks, hosts, public
-ports, and secrets, but there was no declarative way to manage any of those
-in Terraform.
+cannot remove one. Virtax itself exposes a gRPC control plane for microVMs
+with snapshots ("points"), forks, networks, disks, hosts, public ports, and
+secrets, but there was no declarative way to manage any of those in
+Terraform.
 
 ## What this provider is
 
-`terraform-provider-virtax` is the **first resource provider for virtax**: it
-manages actual virtax resources through a live cluster's control API (gRPC).
+`terraform-provider-virtax` is a resource provider for virtax: it manages
+actual virtax resources through a live cluster's control API (gRPC).
 `terraform apply` creates real microVMs and supporting resources on a running
 cluster, and `terraform destroy` stops and removes them. Existing objects can
 be imported, drift is refreshed from the API on every plan, and plans show
@@ -114,32 +114,32 @@ machine, applies, proves the machine is running with nginx answering inside
 it, shows a second plan with no changes, captures a point and forks a clone
 from it, then destroys everything and verifies the inventories are empty.
 
-## What was built during the hackathon
+## Hackathon scope and verification
 
 Built solo for the **virtax holiday hackathon** (Dec 2026 – Jan 2027):
+9 resources and 4 data sources over the cluster's gRPC control API, machine
+egress policy (`egress_all`/`egress_rules`), write-only secret handling,
+pins, full CRUD with wait-for-ready semantics, in-place resize, import (by
+id and, where unambiguous, by name), and drift refresh. Registry packaging
+lives in [`docs/`](docs/), the manifest, GoReleaser config, CI/release
+workflows, and [`CHANGELOG.md`](CHANGELOG.md).
 
-- 9 resources and 4 data sources over the cluster's gRPC control API
-  (protocol 6), including machine egress policy (`egress_all`/`egress_rules`),
-  write-only secret handling, and pins.
-- Full CRUD with wait-for-ready semantics, in-place resize, import (by id and,
-  where unambiguous, by name), and drift refresh for every resource.
-- A 25-scenario acceptance suite (`scripts/acceptance.sh`) that runs real
-  applies against a live cluster, plus unit tests, benchmark and proto tooling.
-- Registry packaging: `docs/`, manifest, GoReleaser config, release/CI
-  workflows, CHANGELOG, Apache-2.0 license.
+Verification, as it stands:
 
-## Claims and evidence
-
-Every CRUD, import, and drift claim in this README is exercised by the
-acceptance suite in this repository: `scripts/acceptance.sh` (25 named
-scenarios — demo, stopped, oneshot, inside, port, port-import, empty-inside,
-clear, egress, sshkey, empty-values, empty-edges, empty-egress, egress-unknown,
-egress-unknown-flip, egress-removed, import-empties, inside-unknown,
-source-unknown, egress-unknown-empty, phases, fork, pause, validate, tls),
-run manually against a live cluster via
-[`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml). Unit
-tests run in CI on every push
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- Unit tests run in CI on every push
+  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- The live acceptance suite,
+  [`scripts/acceptance.sh`](scripts/acceptance.sh) (25 named scenarios plus
+  the demo stack), applies real resources against a cluster you provide and
+  is run manually
+  ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
+  not on every push. Each scenario ends with a clean plan and a destroy, and
+  the suite checks the cluster's inventories are empty again.
+- The suite was last run green against a single-node virtax **0.1.23**
+  cluster with rules 12 active on 2026-12-27 (and against 0.1.21, 0.1.22
+  and 0.1.23 during development). Virtax 0.1.22+ refuses a fork whose boot disk does not
+  descend from the point's; 0.3.9 exposes the point's frozen `boot_disk`, so
+  the fork recipe copies that.
 
 ## Architecture
 
@@ -166,12 +166,13 @@ Design choices:
   kept events for that machine) with a periodic `Get` as fallback.
 - **Explicit ownership.** Removing a machine leaves its disks alone, matching
   the API. Terraform destroys the machine first, then the disk resource.
-- **No secrets leak.** API keys are provider configuration (`api_key` or
+- **Secret handling.** API keys are provider configuration (`api_key` or
   `VIRTAX_API_KEY`) and are marked sensitive. Secret store values are
   write-only and `Sensitive`; the provider never prints them and only ever
   reads back names. Registry passwords point at a secret, never carrying the
-  value. A machine's plaintext `env` map is **not** `Sensitive`: its values are
-  in state in the clear (use `env_secret` for anything that must not be).
+  value. Sensitive values still live in your state file — encrypt state at
+  rest. A machine's plaintext `env` map is **not** `Sensitive`: its values
+  are in state in the clear (use `env_secret` for anything that must not be).
 - **Import-aware.** Reads reconstruct discovered fields (boot disk, network,
   and point origin for a fork when the API still reports one); immutable
   source fields can be adopted from config when an API omits them.
@@ -215,7 +216,7 @@ Per-resource details, examples, and import formats live in
 | Resource | What it manages | Notes |
 |---|---|---|
 | `virtax_network` | A network machines attach to | Optional IPv4 `range` fixed at create. |
-| `virtax_disk` | An empty, image, URL, or copied disk | Creation waits `Ready`; `size_bytes` grows in place, never shrinks. |
+| `virtax_disk` | An empty, image, URL, or copied disk | Creation waits `Ready`; `size_bytes` grows in place, never shrinks. `lost`/`lost_worker` report a disk whose worker lost its local store (virtax rules 12). |
 | `virtax_machine` | A microVM | Boots from `disk_id` (`oci`/`efi`) or forks from `point_id`; `cpus`/`memory_bytes` resize; `running` starts/stops. |
 | `virtax_point` | A captured point (memory + disks) | Created via `Machine/Capture`; waits `Ready`; fork with `virtax_machine.point_id` + a copy of the point's `boot_disk` (from virtax 0.1.22 the fork's boot disk must descend from the point's disk). |
 | `virtax_host` | A DNS host routed to a machine port | Waits until the cluster reports `ready` (name resolves + certificate issued). |
@@ -266,7 +267,7 @@ value that is not known at plan time — one that depends on a resource made in
 the same apply — is read from the resolved configuration at apply, so the rule
 it names is the one applied. A network device made or plugged without a policy
 gets everything out and reads as `egress_all = true`; a cluster that stores no
-policy at all (`Egress::Unsaid`, an older build) lets nothing out and reads as
+policy at all (an older build) lets nothing out and reads as
 `egress_all = false`: set `egress_all = true` to open it.
 
 ## Secrets, registry credentials, SSH keys
@@ -310,7 +311,7 @@ resource "virtax_ssh_key" "deploy" {
 }
 ```
 
-The store's `secrets` set exactly the configured values (`Secret/SetAll`): a
+The store's `secrets` set exactly the configured values: a
 secret left out of the map is removed. Read back only `secret_names`, because
 the cluster never returns a value. A machine reads its environment when it
 starts, so `terraform apply` sets the environment, then starts the machine, and
@@ -351,12 +352,13 @@ Import formats per resource (the `docs/resources/*.md` pages repeat each):
 
 ## Performance
 
-Apply time is dominated by the cluster, not the provider. A measured `demo`
-apply is ~19 s, of which ~12 s is the disk's OCI image fetch and ~5.6 s is the
-VM boot; the provider's own RPCs are ~1 ms each. A 16-resource stack refreshes
-and plans in ~0.18 s. The provider keeps one gRPC connection (with keepalive)
-for a run and re-creates it only when the settings change. Re-run the numbers
-yourself with `scripts/benchmark.sh` against your cluster.
+Apply time is dominated by the cluster, not the provider. On the test cluster
+(a single-node virtax 0.1.22, December 2026), a `demo` apply took roughly 19 s
+— mostly the disk's OCI image fetch and the VM boot — and a 16-resource stack
+refreshed and planned in a fraction of a second. The provider's own RPCs are
+in the millisecond range. The provider keeps one gRPC connection (with
+keepalive) for a run and re-creates it only when the settings change. Measure
+your own numbers with `scripts/benchmark.sh` against your cluster.
 
 ## Data sources
 
@@ -376,18 +378,18 @@ same name, the data source returns an error asking for the `id` instead.
 
 ## Example stacks
 
-- `examples/web-server` — **the flagship example**: an nginx machine behind a
-  public port, a point captured before a simulated upgrade, and a fork booted
-  from it. `curl` the public port and fork from the point. See its README.
-- `examples/demo` — network + nginx image disk + running machine. The main
-  demo: copy its `main.tf`, export `VIRTAX_API`/`VIRTAX_API_KEY`, apply.
+- `examples/demo` — network + nginx image disk + running machine. Copy its
+  `main.tf`, export `VIRTAX_API`/`VIRTAX_API_KEY`, apply.
+- `examples/web-server` — an nginx machine behind a public port, a point
+  captured before a simulated upgrade, and a fork booted from it. `curl` the
+  public port and fork from the point. See its README.
 - `examples/point-fork` — captures a point of a running machine, copies its
   boot disk, and forks a second machine from the point.
 - `examples/host` — shows the `virtax_host` shape; host readiness needs a
   delegated DNS zone (kept commented out so a local cluster demo doesn't hang
   in `Host/Ready`).
 
-## Registry-ready packaging
+## Packaging
 
 - [`docs/`](docs/) — Registry-style index, per-resource, and per-data-source
   pages with examples and import instructions.
@@ -398,8 +400,7 @@ same name, the data source returns an error asking for the `id` instead.
   checksum, and GPG-sign release archives on a `v*` tag. The workflow expects
   `GPG_PRIVATE_KEY` and `PASSPHRASE` repository secrets; no key is created or
   published by this repository.
-- [`CHANGELOG.md`](CHANGELOG.md) — the release history. It starts at `0.1.0`;
-  the code here is `0.3.9`.
+- [`CHANGELOG.md`](CHANGELOG.md) — the release history.
 - [`LICENSE`](LICENSE) — Apache-2.0, with proto attribution to
   `boxd-sh/virtax` / Azin Tech in `proto/NOTICE`.
 - `demo.mp4` — a 54-second terminal-style demo video, in the repository root.
@@ -407,7 +408,7 @@ same name, the data source returns an error asking for the `id` instead.
 Published on the Terraform Registry as
 [`munirlv1/virtax`](https://registry.terraform.io/providers/munirlv1/virtax).
 
-## Limitations (honest scope)
+## Limitations
 
 - **The cluster must be reachable.** The provider is a client of a running
   virtax cluster's control API; it does not install or bootstrap a cluster
@@ -427,51 +428,9 @@ Published on the Terraform Registry as
 - **Sensitive values live in state.** `api_key` and secret-store values are
   `Sensitive` (never in plan output or logs) but are stored in your state
   file; encrypt state at rest.
-- **Live claims are acceptance-backed, not CI-backed.** The unit tests run in
-  CI on every push; the live-cluster scenarios in `scripts/acceptance.sh` run
-  manually against a cluster you provide, not on every push.
-
-## Live verification performed
-
-Against a single-node virtax cluster running inside a nested Ubuntu 24.04
-KVM VM on the Boxd host — first on 0.1.21 (build `8c7846ee18fee6db`,
-rules 10), then re-verified after an in-place upgrade to **0.1.22**
-(build `4340e19acf016aa9`): the full acceptance suite passes there too.
-0.1.22 (rules 11) refuses a fork whose boot disk is a copy of the live
-disk; 0.3.9 exposes the point's frozen `boot_disk` so the fork recipe
-copies that instead.
-
-- `terraform apply` of `examples/demo`: 3 resources added; API reported the
-  machine `running` at `10.70.0.0`; `vx machine exec` returned Linux 6.18.66.
-- Repeat plan: no changes (`terraform plan -detailed-exitcode` exit 0).
-- `terraform destroy`: 3 resources destroyed; `vx` inventories empty.
-- `examples/point-fork`: 6 resources added; point ready; fork running at
-  `10.71.0.1` and responding to `vx machine exec` as `fork`.
-- Import of network, both disks, both machines, and the point reached a clean
-  no-op plan after one adoption apply. Fixes made during that test:
-  1. Read/import reconstructs a machine's boot disk, network, and phase from
-     `Placed.shape.devices` instead of leaving them null.
-  2. Read/import returns a point's source machine from the API (`point.of`).
-  3. Computed fields no longer plan unknown after import; configured
-     immutable source fields (`disk.image/url/copy_of`, machine `point_id`)
-     are adopted on import and still force replacement on real changes.
-- `virtax_host`: create succeeded and returned `ready=false` without a
-  delegated DNS zone (expected on this local cluster).
-- **Data sources:** created a network, disk, machine, and point in one stack
-  and read all four back by ID and name in a separate stack; all 15 equality
-  checks passed.
-- **Public port:** allocated `10.0.2.15:30080` from range `ports`, routed it
-  to nginx on `net0:80`, verified with `vx port get/list`, and fetched the
-  real nginx welcome page over the forwarded public address from the Boxd
-  host (`HTTP/1.1 200 OK`).
-- **Egress:** applied deny-SMTP + allow-10.0.0.0/8 rules, verified the exact
-  JSON with `vx machine get`, updated rules in place, then verified
-  `egress_all = false` → `true` → default.
-- **Event-stream waits:** `examples/demo` waited on `Cluster/Events` through
-  machine creation (6s) and start/stop updates (0.5s / 6s) with clean no-op
-  plans and clean destroys.
-
-All phase-2 proofs destroyed their resources; `vx` inventories are empty.
+- **Live scenarios are manual.** The unit tests run in CI on every push; the
+  live-cluster scenarios in `scripts/acceptance.sh` run against a cluster you
+  provide, not on every push.
 
 ## Development
 

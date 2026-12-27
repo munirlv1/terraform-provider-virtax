@@ -1,7 +1,6 @@
 #!/bin/bash
 # End-to-end live acceptance against a running virtax cluster: the demo stack,
-# then one scenario per behaviour fix in REVIEW-GLM.md and the fix rounds after
-# it. Every scenario ends with a clean plan and a destroy, and a failed one is
+# then one scenario per behaviour the provider fixes or guards. Every scenario ends with a clean plan and a destroy, and a failed one is
 # destroyed on the way out, so the cluster is left as it was found.
 # Requires VIRTAX_API and VIRTAX_API_KEY (or ../cluster.env), terraform, vx,
 # jq, openssl and python3, and TF_CLI_CONFIG_FILE pointing at a dev_overrides
@@ -149,7 +148,7 @@ DISK=$("$VX" disk list --json | jq -r '.disks[-1].id')
 "$TF" apply -auto-approve -no-color >/dev/null
 plan_clean
 # Data-source lookups go through the retried GetNetwork, ListNetworks and
-# ListMachines paths (m3).
+# ListMachines paths.
 cat > lookup.tf <<EOF
 data "virtax_network" "by_id" { id = "$NET" }
 data "virtax_network" "by_name" { name = "demo" }
@@ -163,7 +162,7 @@ EOF
 rm lookup.tf
 "$TF" destroy -auto-approve -no-color
 
-echo "== running=false creates stopped (M3), start/stop applies (m1) =="
+echo "== running=false creates stopped, start/stop applies =="
 scenario stopped
 cat > main.tf <<'EOF'
 terraform {
@@ -202,7 +201,7 @@ sed -i 's/running *= false/running = false\n  cpus     = 2/' main.tf
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== one-shot command with an environment does not hang create (m10) =="
+echo "== one-shot command with an environment does not hang create =="
 scenario oneshot
 cat > main.tf <<'EOF'
 terraform {
@@ -237,7 +236,7 @@ plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 echo "create took ${TOOK}s"
 
-echo "== inside stack, secret file owner, import and drift (M1, M4) =="
+echo "== inside stack, secret file owner, import and drift =="
 scenario inside
 cat > main.tf <<'EOF'
 terraform {
@@ -281,7 +280,7 @@ forget machine "$ID"
 "$TF" state rm virtax_machine.m >/dev/null
 "$TF" import -no-color virtax_machine.m "$ID" >/dev/null
 plan_clean
-# A public port detached out of band is not masked: the plan re-points it (m4).
+# A public port detached out of band is not masked: the plan re-points it.
 cat > port.tf <<EOF
 resource "virtax_public_port" "p" {
   range       = "$RANGE"
@@ -301,7 +300,7 @@ plan_clean
 plan_diffs
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== public_port targetless and detached (G1) =="
+echo "== public_port targetless and detached =="
 scenario port
 cat > main.tf <<EOF
 terraform {
@@ -331,7 +330,7 @@ ID=$(state_id virtax_machine.m)
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_public_port") | .values.machine_id == "" and .values.from == []' >/dev/null
 plan_clean
 # Point it at the machine, then clear machine_id again: both shapes apply and
-# leave a clean plan (before G1 the second apply failed "inconsistent result").
+# leave a clean plan (an unchecked port once failed the second apply with "inconsistent result").
 cat > main.tf <<EOF
 terraform {
   required_providers { virtax = { source = "munirlv1/virtax" } }
@@ -382,7 +381,7 @@ EOF
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== targetless port import keeps the schema defaults (G1) =="
+echo "== targetless port import keeps the schema defaults =="
 scenario port-import
 cat > main.tf <<EOF
 terraform {
@@ -404,7 +403,7 @@ forget port "$PORT"
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== explicitly empty inside collections (G2) =="
+echo "== explicitly empty inside collections =="
 scenario empty-inside
 cat > main.tf <<'EOF'
 terraform {
@@ -449,7 +448,7 @@ plan_clean
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.command == [] and .args == [] and .env == {} and .env_secret == {} and .env_from == [] and .secret_files == [])' >/dev/null
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== labels and tags clear (M2) =="
+echo "== labels and tags clear =="
 scenario clear
 cat > main.tf <<'EOF'
 terraform {
@@ -465,7 +464,7 @@ EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 NET=$(state_id virtax_network.n)
 [ "$("$VX" network get "$NET" --json | jq -r '.labels.a')" = "b" ]
-# G3: a clear out of band is drift, not an empty value to adopt silently.
+# A clear out of band is drift, not an empty value to adopt silently.
 "$VX" network update "$NET" --no-labels --no-tags >/dev/null
 plan_diffs
 grep -q 'labels' plan.txt
@@ -489,7 +488,7 @@ EOF
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== egress false and true (m5) =="
+echo "== egress false and true =="
 scenario egress
 cat > main.tf <<'EOF'
 terraform {
@@ -518,7 +517,7 @@ sed -i 's/egress_all = false/egress_all = true/' main.tf
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== ssh_key users force replacement (m2) =="
+echo "== ssh_key users force replacement =="
 scenario sshkey
 GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-gw --json | jq -r .id)
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-key" -C acceptance >/dev/null 2>&1
@@ -537,7 +536,7 @@ EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$("$VX" gateway get "$GATEWAY_ID" --json | jq -r '.keys[0].users[0]')" = "ubuntu" ]
 # Re-creating the resource against a gateway that already holds the key takes
-# the adoption path (m9): the cluster answers FailedPrecondition and the
+# the adoption path: the cluster answers FailedPrecondition and the
 # provider adopts the key it has. The key belongs to the gateway, which the
 # trap removes, so it needs no ID of its own.
 "$TF" state rm virtax_ssh_key.k >/dev/null
@@ -554,7 +553,7 @@ plan_clean
 "$VX" gateway remove "$GATEWAY_ID" >/dev/null
 GATEWAY_ID=""
 
-echo "== empty values on other attributes (G5) =="
+echo "== empty values on other attributes =="
 scenario empty-values
 GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-empty-gw --json | jq -r .id)
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-empty-key" -C acceptance >/dev/null 2>&1
@@ -608,7 +607,7 @@ plan_clean
 "$VX" gateway remove "$GATEWAY_ID" >/dev/null
 GATEWAY_ID=""
 
-echo "== empty address, egress ports and secret-file user (G5) =="
+echo "== empty address, egress ports and secret-file user =="
 scenario empty-edges
 cat > main.tf <<EOF
 terraform {
@@ -661,7 +660,7 @@ rm address.tf
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== empty egress_rules is rejected at plan time (GLM4 2.1) =="
+echo "== empty egress_rules is rejected at plan time =="
 scenario empty-egress
 cat > main.tf <<'EOF'
 terraform {
@@ -696,7 +695,7 @@ resource "virtax_machine" "m" {
 EOF
 "$TF" validate -no-color >/dev/null
 
-echo "== egress values unknown at plan are applied at apply (GLM5 2.1) =="
+echo "== egress values unknown at plan are applied at apply =="
 scenario egress-unknown
 cat > main.tf <<'EOF'
 terraform {
@@ -804,7 +803,7 @@ grep -qE '^[[:space:]]+- egress_rules' plan.txt
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== an unknown rule list that flips egress_all applies once (GLM7 2) =="
+echo "== an unknown rule list that flips egress_all applies once =="
 scenario egress-unknown-flip
 cat > main.tf <<'EOF'
 terraform {
@@ -915,7 +914,7 @@ grep -qF '] -> (known after apply)' plan.txt
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== removing egress_rules with egress_all unset converges (GLM5 2.2) =="
+echo "== removing egress_rules with egress_all unset converges =="
 scenario egress-removed
 cat > main.tf <<'EOF'
 terraform {
@@ -953,7 +952,7 @@ plan_clean
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.egress_all == true and .egress_rules == null)' >/dev/null
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== import of the remaining explicit empties (GLM4 2.2) =="
+echo "== import of the remaining explicit empties =="
 scenario import-empties
 GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-import-gw --json | jq -r .id)
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-import-key" -C acceptance >/dev/null 2>&1
@@ -1038,7 +1037,7 @@ plan_clean
 "$VX" gateway remove "$GATEWAY_ID" >/dev/null
 GATEWAY_ID=""
 
-echo "== inside values unknown at plan plan the replacement (GLM5 2.3) =="
+echo "== inside values unknown at plan plan the replacement =="
 scenario inside-unknown
 cat > main.tf <<'EOF'
 terraform {
@@ -1125,7 +1124,7 @@ grep -qE 'must be replaced|forces replacement' plan.txt
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== source values unknown at plan plan the replacement (GLM6 2.1) =="
+echo "== source values unknown at plan plan the replacement =="
 scenario source-unknown
 cat > main.tf <<'EOF'
 terraform {
@@ -1251,7 +1250,7 @@ NEW=$(state_id virtax_machine.fork)
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== a rule list unknown at plan that resolves to [] is refused at apply (GLM6 4) =="
+echo "== a rule list unknown at plan that resolves to [] is refused at apply =="
 scenario egress-unknown-empty
 cat > main.tf <<'EOF'
 terraform {
@@ -1302,7 +1301,7 @@ grep -q 'Empty egress rules' apply.txt
 sed -i '/^resource "virtax_machine" "m" {/,/^}/d' main.tf
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== in-progress phase windows and the resize rollback (GLM4 2.3) =="
+echo "== in-progress phase windows and the resize rollback =="
 scenario phases
 cat > main.tf <<'EOF'
 terraform {
@@ -1409,7 +1408,7 @@ sed -i -E 's/^  cpus *= 3$/  cpus     = 2/' main.tf
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== fork import keeps the point size (m12) =="
+echo "== fork import keeps the point size =="
 scenario fork
 cat > main.tf <<'EOF'
 terraform {
@@ -1463,7 +1462,7 @@ plan_clean
 [ "$(state_field virtax_machine.fork cpus)" = "2" ]
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== paused and hibernated machines reconcile (G8) =="
+echo "== paused and hibernated machines reconcile =="
 scenario pause
 cat > main.tf <<'EOF'
 terraform {
@@ -1517,7 +1516,7 @@ plan_clean
 "$VX" machine pause "$ID" --wait >/dev/null
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== disk exactly-one and size validators (m8, m7) =="
+echo "== disk exactly-one and size validators =="
 scenario validate
 cat > main.tf <<'EOF'
 terraform {
@@ -1597,11 +1596,11 @@ grep -q 'leading 0' validate.txt
 grep -q 'canonical octal file mode' validate.txt
 grep -q 'not one of: tcp, udp' validate.txt
 
-# G7: the schema description must not claim Terraform encrypts local state.
+# The schema description must not claim Terraform encrypts local state.
 "$TF" providers schema -json >schema.json
 jq -e '.provider_schemas["registry.terraform.io/munirlv1/virtax"].resource_schemas.virtax_secret_store.block.attributes.secrets.description | test("encrypt the state at rest") and (test("encrypted-at-rest") | not)' schema.json >/dev/null
 
-echo "== https://host:port endpoint (m6) =="
+echo "== https://host:port endpoint =="
 scenario tls
 CERTS="$TMP/tls-certs"
 mkdir -p "$CERTS"

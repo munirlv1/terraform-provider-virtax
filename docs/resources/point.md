@@ -41,8 +41,11 @@ resource "virtax_point" "snap" {
 
 ## Import
 
-Import a point by ID:
+Import a point by ID or by name:
 
 ```shell
 terraform import virtax_point.snap pnt_...
+terraform import virtax_point.snap before-upgrade
 ```
+
+A name shared by more than one point is refused; use the ID.

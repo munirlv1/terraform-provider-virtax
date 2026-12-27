@@ -1,6 +1,8 @@
 # Demo: network + disk + machine
 
-The 3-minute demo stack: a network, an nginx boot disk, and a running microVM.
+A small demo stack: a network, an nginx boot disk, and a running microVM.
+Applying it against the test cluster took around 19 seconds (mostly the
+image fetch and the boot); the walkthrough video below runs 54 seconds.
 
 ```sh
 terraform apply

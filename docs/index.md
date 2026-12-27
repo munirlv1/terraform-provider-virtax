@@ -1,7 +1,7 @@
 ---
 page_title: "virtax Provider"
 description: |-
-  Manage virtax networks, disks, microVMs, points, hosts, and public ports through a virtax cluster's control API.
+  Manage virtax networks, disks, microVMs, points, hosts, public ports, secret stores, registry credentials, SSH keys, and net-device egress through a virtax cluster's control API.
 ---
 
 # virtax Provider

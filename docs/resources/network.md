@@ -37,8 +37,11 @@ resource "virtax_network" "app" {
 
 ## Import
 
-Import a network by ID:
+Import a network by ID or by name:
 
 ```shell
 terraform import virtax_network.app net_...
+terraform import virtax_network.app demo
 ```
+
+A name shared by more than one network is refused; use the ID.
