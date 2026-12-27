@@ -105,7 +105,7 @@ cd examples/demo && terraform apply
 
 ## Demo
 
-A 54-second terminal-style walkthrough is at [`demo.mp4`](demo.mp4) in the
+A 54-second terminal-style walkthrough is at [`demo.mp4`](https://github.com/munirlv1/terraform-provider-virtax/releases/download/v0.3.8/demo.mp4) in the
 repository root: against a live cluster it declares a network, disk, and
 machine, applies, proves the machine is running with nginx answering inside
 it, shows a second plan with no changes, captures a point and forks a clone
