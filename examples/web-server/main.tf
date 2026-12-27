@@ -52,10 +52,13 @@ resource "virtax_point" "before_upgrade" {
 }
 
 # A fork boots from the point: same nginx, same address on its own network,
-# captured before the "upgrade" carried on. Copy its boot disk first.
+# captured before the "upgrade" carried on. Copy the point's own (frozen)
+# boot disk first: from 0.1.22 a fork only takes a boot disk that descends
+# from the point's disk, and a copy of the machine's live disk carries
+# writes the capture does not hold.
 resource "virtax_disk" "fork_boot" {
   name    = "web-server-fork-boot"
-  copy_of = virtax_disk.nginx.id
+  copy_of = virtax_point.before_upgrade.boot_disk
 }
 
 resource "virtax_machine" "fork" {

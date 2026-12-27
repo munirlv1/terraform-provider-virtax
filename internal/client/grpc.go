@@ -980,6 +980,12 @@ func toPoint(p *machinepb.Point) *Point {
 	if pin := p.GetPinned(); pin != nil {
 		out.Pinned = true
 	}
+	if disks := p.GetDisks(); len(disks) > 0 {
+		out.Disks = make(map[string]string, len(disks))
+		for _, d := range disks {
+			out.Disks[d.GetName()] = d.GetDisk()
+		}
+	}
 	return out
 }
 

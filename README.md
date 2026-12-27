@@ -217,7 +217,7 @@ Per-resource details, examples, and import formats live in
 | `virtax_network` | A network machines attach to | Optional IPv4 `range` fixed at create. |
 | `virtax_disk` | An empty, image, URL, or copied disk | Creation waits `Ready`; `size_bytes` grows in place, never shrinks. |
 | `virtax_machine` | A microVM | Boots from `disk_id` (`oci`/`efi`) or forks from `point_id`; `cpus`/`memory_bytes` resize; `running` starts/stops. |
-| `virtax_point` | A captured point (memory + disks) | Created via `Machine/Capture`; waits `Ready`; fork with `virtax_machine.point_id` + a copied boot disk. |
+| `virtax_point` | A captured point (memory + disks) | Created via `Machine/Capture`; waits `Ready`; fork with `virtax_machine.point_id` + a copy of the point's `boot_disk` (from virtax 0.1.22 the fork's boot disk must descend from the point's disk). |
 | `virtax_host` | A DNS host routed to a machine port | Waits until the cluster reports `ready` (name resolves + certificate issued). |
 | `virtax_public_port` | A public port allocated from a cluster range | Routes to a machine net port; `from` allowlists source blocks; allocation returns to the range on destroy. |
 | `virtax_secret_store` | A store of secret values | Values are write-only and always `Sensitive`; `secret_names` reports names, never values. |
@@ -399,7 +399,7 @@ same name, the data source returns an error asking for the `id` instead.
   `GPG_PRIVATE_KEY` and `PASSPHRASE` repository secrets; no key is created or
   published by this repository.
 - [`CHANGELOG.md`](CHANGELOG.md) — the release history. It starts at `0.1.0`;
-  the code here is `0.3.8`.
+  the code here is `0.3.9`.
 - [`LICENSE`](LICENSE) — Apache-2.0, with proto attribution to
   `boxd-sh/virtax` / Azin Tech in `proto/NOTICE`.
 - `demo.mp4` — a 54-second terminal-style demo video, in the repository root.
@@ -433,8 +433,13 @@ Published on the Terraform Registry as
 
 ## Live verification performed
 
-Against a single-node virtax 0.1.21 cluster (build `8c7846ee18fee6db`,
-rules 10) running inside a nested Ubuntu 24.04 KVM VM on the Boxd host:
+Against a single-node virtax cluster running inside a nested Ubuntu 24.04
+KVM VM on the Boxd host — first on 0.1.21 (build `8c7846ee18fee6db`,
+rules 10), then re-verified after an in-place upgrade to **0.1.22**
+(build `4340e19acf016aa9`): the full acceptance suite passes there too.
+0.1.22 (rules 11) refuses a fork whose boot disk is a copy of the live
+disk; 0.3.9 exposes the point's frozen `boot_disk` so the fork recipe
+copies that instead.
 
 - `terraform apply` of `examples/demo`: 3 resources added; API reported the
   machine `running` at `10.70.0.0`; `vx machine exec` returned Linux 6.18.66.

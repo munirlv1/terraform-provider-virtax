@@ -1442,6 +1442,7 @@ type pointResource struct{ baseResource }
 type pointModel struct {
 	ID        types.String `tfsdk:"id"`
 	MachineID types.String `tfsdk:"machine_id"`
+	BootDisk  types.String `tfsdk:"boot_disk"`
 	Ready     types.Bool   `tfsdk:"ready"`
 	Pinned    types.Bool   `tfsdk:"pinned"`
 	describedModel
@@ -1467,6 +1468,14 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Description: "Machine to capture. It must be running, paused or hibernated.",
 			},
 			"ready": schema.BoolAttribute{Computed: true},
+			"boot_disk": schema.StringAttribute{
+				Computed: true,
+				Description: "The point's own (frozen) boot disk, the disk the machine was captured " +
+					"from at the instant of the capture. A fork's boot disk is a copy of this disk " +
+					"(virtax_disk with copy_of), not of the machine's live disk: from 0.1.22 a fork " +
+					"only takes a block that descends from the point's disk of the same name, and a " +
+					"copy of the live disk carries writes the capture does not hold.",
+			},
 			"pinned": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
@@ -1485,9 +1494,10 @@ func (r *pointResource) Configure(_ context.Context, req resource.ConfigureReque
 
 func pointState(ctx context.Context, p *client.Point, prior *pointModel) pointModel {
 	m := pointModel{
-		ID:     types.StringValue(p.ID),
-		Ready:  types.BoolValue(p.Ready),
-		Pinned: types.BoolValue(p.Pinned),
+		ID:       types.StringValue(p.ID),
+		Ready:    types.BoolValue(p.Ready),
+		Pinned:   types.BoolValue(p.Pinned),
+		BootDisk: optionalString(p.Disks["boot"]),
 		describedModel: describedModel{
 			Name:   types.StringValue(p.Name),
 			Labels: labelsValue(ctx, p.Labels),

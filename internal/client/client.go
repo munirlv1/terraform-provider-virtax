@@ -181,6 +181,11 @@ type Point struct {
 	Ready  bool
 	Failed string
 	Pinned bool // the cluster is keeping it on workers
+	// Disks is the point's own disks by device name ("boot" first in the
+	// API's answer): frozen copies no machine writes, from which a fork's
+	// blocks are copied. From 0.1.22 a fork's block must descend from the
+	// point's disk of that name, so a fork recipe needs these ids.
+	Disks map[string]string
 }
 
 type PortTarget struct {

@@ -278,6 +278,7 @@ type pointDataSourceModel struct {
 	ID         types.String `tfsdk:"id"`
 	LookupName types.String `tfsdk:"name"`
 	MachineID  types.String `tfsdk:"machine_id"`
+	BootDisk   types.String `tfsdk:"boot_disk"`
 	Ready      types.Bool   `tfsdk:"ready"`
 	Labels     types.Map    `tfsdk:"labels"`
 	Tags       types.List   `tfsdk:"tags"`
@@ -296,9 +297,13 @@ func (d *pointDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 			"id":         schema.StringAttribute{Optional: true, Computed: true, Description: "Point ID. Give this or name."},
 			"name":       schema.StringAttribute{Optional: true, Computed: true, Description: "Point name to match. Give this or id."},
 			"machine_id": schema.StringAttribute{Computed: true},
-			"ready":      schema.BoolAttribute{Computed: true},
-			"labels":     schema.MapAttribute{Computed: true, ElementType: types.StringType},
-			"tags":       schema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"boot_disk": schema.StringAttribute{Computed: true,
+				Description: "The point's own (frozen) boot disk. Copy it (virtax_disk with copy_of) " +
+					"for a fork's boot disk: from 0.1.22 a fork only takes a block that descends " +
+					"from the point's disk of the same name."},
+			"ready":  schema.BoolAttribute{Computed: true},
+			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
 		},
 	}
 }
@@ -323,6 +328,7 @@ func (d *pointDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		ID:         types.StringValue(p.ID),
 		LookupName: types.StringValue(p.Name),
 		MachineID:  optionalString(p.Of),
+		BootDisk:   optionalString(p.Disks["boot"]),
 		Ready:      types.BoolValue(p.Ready),
 		Labels:     labelsValue(ctx, p.Labels),
 		Tags:       listValue(p.Tags),

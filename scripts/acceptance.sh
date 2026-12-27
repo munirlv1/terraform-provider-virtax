@@ -1194,7 +1194,7 @@ resource "virtax_point" "p" {
 }
 resource "virtax_disk" "forkboot" {
   name    = "acc-source-unknown-forkboot"
-  copy_of = virtax_disk.boot.id
+  copy_of = virtax_point.p.boot_disk
 }
 resource "virtax_machine" "fork" {
   name       = "acc-source-unknown-fork"
@@ -1233,7 +1233,7 @@ resource "virtax_point" "p2" {
 }
 resource "virtax_disk" "forkboot" {
   name    = "acc-source-unknown-forkboot"
-  copy_of = virtax_disk.boot.id
+  copy_of = virtax_point.p2.boot_disk
 }
 resource "virtax_machine" "fork" {
   name       = "acc-source-unknown-fork"
@@ -1434,7 +1434,7 @@ resource "virtax_point" "p" {
 }
 resource "virtax_disk" "forkboot" {
   name    = "acc-fork-disk"
-  copy_of = virtax_disk.boot.id
+  copy_of = virtax_point.p.boot_disk
 }
 resource "virtax_machine" "fork" {
   name       = "acc-fork-child"

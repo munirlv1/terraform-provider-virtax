@@ -33,7 +33,7 @@ resource "virtax_point" "snap" {
 
 resource "virtax_disk" "fork_boot" {
   name    = "fork-boot"
-  copy_of = virtax_disk.base.id
+  copy_of = virtax_point.snap.boot_disk
 }
 
 resource "virtax_machine" "fork" {

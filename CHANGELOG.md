@@ -5,6 +5,21 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.9] - 2026-12-27
+
+Verified against virtax 0.1.22 (in-place cluster upgrade from 0.1.21; full
+acceptance suite green). 0.1.22 / rules 11 refuses a machine made from a
+point over a disk that is not the point's, so the old fork recipe — copy
+the live boot disk — is rejected with "the devices do not line up with
+the point the machine is to start from".
+
+### Added
+
+- **`virtax_point` and `data.virtax_point` expose computed `boot_disk`**,
+  the point's frozen boot disk. Forks copy that:
+  `copy_of = virtax_point.<point>.boot_disk`. Examples and docs updated
+  to the recipe 0.1.22 accepts.
+
 ## [0.3.8] - 2026-12-26
 
 A fix-first round (REVIEW-GLM7.md): closes §2, another unknown-at-plan edge in
