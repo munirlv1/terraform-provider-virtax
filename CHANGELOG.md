@@ -5,6 +5,17 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.10] - 2026-12-27
+
+Verified against virtax 0.1.23 at rules 12 (full acceptance suite green,
+three runs). No provider changes were needed for the rules raise itself.
+
+### Added
+
+- **`virtax_disk` and `data.virtax_disk` expose the disk's lost state**:
+  computed `lost` and `lost_worker`, matching the marker virtax 0.1.23
+  rules 12 puts on a disk whose data a worker has lost.
+
 ## [0.3.9] - 2026-12-27
 
 Verified against virtax 0.1.22 (in-place cluster upgrade from 0.1.21; full
