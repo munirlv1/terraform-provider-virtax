@@ -333,7 +333,7 @@ func toDisk(d *machinepb.Disk) *Disk {
 	out := &Disk{
 		ID: d.GetId(), Name: d.GetName(), Labels: d.GetLabels(), Tags: d.GetTags(),
 		SizeBytes: d.GetSize(), Ready: d.GetReady(), Failed: d.GetFailed(),
-		Architecture: arch,
+		Architecture: arch, Lost: d.GetLost(),
 		ImageSays: &ImageSays{
 			Command: d.GetSays().GetCommand(), Args: d.GetSays().GetArgs(), Env: d.GetSays().GetEnv(),
 		},

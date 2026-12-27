@@ -145,6 +145,8 @@ type diskModel struct {
 	Ready        types.Bool   `tfsdk:"ready"`
 	Architecture types.String `tfsdk:"architecture"`
 	Pinned       types.Bool   `tfsdk:"pinned"`
+	Lost         types.Bool   `tfsdk:"lost"`
+	LostWorker   types.String `tfsdk:"lost_worker"`
 	describedModel
 }
 
@@ -204,6 +206,20 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"machine from it without fetching it first (Disk/Pin). A pinned disk is kept on " +
 					"every worker of its architecture.",
 			},
+			"lost": schema.BoolAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+				Description: "True when the worker that had the disk's newest writes lost its local store " +
+					"(virtax rules 12). The disk can only be removed while it is lost; every other use " +
+					"is refused by the cluster. When its worker's store serves the disk again it is " +
+					"found and used as before.",
+			},
+			"lost_worker": schema.StringAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Description: "Name of the worker whose local store lost the disk's newest writes, empty " +
+					"when the disk is not lost.",
+			},
 		}),
 	}
 }
@@ -245,6 +261,8 @@ func diskState(ctx context.Context, d *client.Disk, prior *diskModel) diskModel 
 		Ready:        types.BoolValue(d.Ready),
 		Architecture: types.StringValue(d.Architecture),
 		Pinned:       types.BoolValue(d.Pinned),
+		Lost:         types.BoolValue(d.Lost != ""),
+		LostWorker:   optionalString(d.Lost),
 		describedModel: describedModel{
 			Name:   types.StringValue(d.Name),
 			Labels: labelsValue(ctx, d.Labels),

@@ -292,7 +292,8 @@ func TestInsideEmptyCollections(t *testing.T) {
 	}
 }
 
-// diskState keeps the immutable source (image/url/copy_of) across reads.
+// diskState keeps the immutable source (image/url/copy_of) across reads, and
+// maps the API's lost worker to lost/lost_worker.
 func TestDiskState(t *testing.T) {
 	d := &client.Disk{ID: "dsk_1", SizeBytes: 42, Ready: true, Architecture: "x86_64"}
 	prior := &diskModel{Image: types.StringValue("docker.io/library/nginx:1.29"), URL: types.StringNull(), CopyOf: types.StringNull()}
@@ -301,8 +302,17 @@ func TestDiskState(t *testing.T) {
 		!got.Ready.ValueBool() || got.Architecture.ValueString() != "x86_64" {
 		t.Fatalf("disk state = %+v, want the prior image and the API's size/ready/architecture", got)
 	}
+	if got.Lost.ValueBool() || !got.LostWorker.IsNull() {
+		t.Fatalf("healthy disk lost = %v, lost_worker = %v, want false and null", got.Lost, got.LostWorker)
+	}
 	fresh := diskState(context.Background(), d, nil)
 	if !fresh.Image.IsNull() || !fresh.URL.IsNull() || !fresh.CopyOf.IsNull() {
 		t.Fatalf("imported disk source = %v/%v/%v, want null", fresh.Image, fresh.URL, fresh.CopyOf)
+	}
+
+	lost := &client.Disk{ID: "dsk_2", Lost: "worker-0"}
+	got = diskState(context.Background(), lost, nil)
+	if !got.Lost.ValueBool() || got.LostWorker.ValueString() != "worker-0" {
+		t.Fatalf("lost disk lost = %v, lost_worker = %v, want true and worker-0", got.Lost, got.LostWorker)
 	}
 }

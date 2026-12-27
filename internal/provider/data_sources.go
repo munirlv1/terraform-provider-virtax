@@ -218,6 +218,8 @@ type diskDataSourceModel struct {
 	SizeBytes    types.Int64  `tfsdk:"size_bytes"`
 	Ready        types.Bool   `tfsdk:"ready"`
 	Architecture types.String `tfsdk:"architecture"`
+	Lost         types.Bool   `tfsdk:"lost"`
+	LostWorker   types.String `tfsdk:"lost_worker"`
 	Labels       types.Map    `tfsdk:"labels"`
 	Tags         types.List   `tfsdk:"tags"`
 }
@@ -237,8 +239,17 @@ func (d *diskDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			"size_bytes":   schema.Int64Attribute{Computed: true},
 			"ready":        schema.BoolAttribute{Computed: true},
 			"architecture": schema.StringAttribute{Computed: true},
-			"labels":       schema.MapAttribute{Computed: true, ElementType: types.StringType},
-			"tags":         schema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"lost": schema.BoolAttribute{
+				Computed: true,
+				Description: "True when the worker that had the disk's newest writes lost its local store " +
+					"(virtax rules 12). The disk can only be removed while it is lost.",
+			},
+			"lost_worker": schema.StringAttribute{
+				Computed:    true,
+				Description: "Name of the worker whose local store lost the disk's newest writes, empty when the disk is not lost.",
+			},
+			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
 		},
 	}
 }
@@ -265,6 +276,8 @@ func (d *diskDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		SizeBytes:    types.Int64Value(int64(disk.SizeBytes)),
 		Ready:        types.BoolValue(disk.Ready),
 		Architecture: optionalString(disk.Architecture),
+		Lost:         types.BoolValue(disk.Lost != ""),
+		LostWorker:   optionalString(disk.Lost),
 		Labels:       labelsValue(ctx, disk.Labels),
 		Tags:         listValue(disk.Tags),
 	})...)

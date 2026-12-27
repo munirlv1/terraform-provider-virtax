@@ -48,6 +48,7 @@ type Disk struct {
 	Failed       string     // why it can never become ready, "" while it can
 	Architecture string     // "x86_64", "arm64", or "" when not said
 	Pinned       bool       // the cluster is keeping it on workers
+	Lost         string     // from rules 12: the worker whose local store lost the disk's newest writes, "" while it holds them
 	ImageSays    *ImageSays // what the image it holds says its machine runs and reads
 }
 
