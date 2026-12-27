@@ -117,7 +117,7 @@ func publicPortState(ctx context.Context, p *client.PublicPort, prior *publicPor
 		},
 	}
 	if prior != nil {
-		out.describedModel = out.describedModel.adoptEmpty(prior.describedModel)
+		out.describedModel = out.adoptEmpty(prior.describedModel)
 		out.From = adoptEmptyList(listValue(p.From), prior.From)
 	} else {
 		out.From = listValue(p.From)

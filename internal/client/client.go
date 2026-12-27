@@ -30,6 +30,9 @@ type Matching struct {
 	Tags   []string
 }
 
+// Network is a network machines attach to. Range is the IPv4 block in CIDR
+// form, or "" when the cluster picks addresses itself; the API never returns
+// a range the cluster did not assign.
 type Network struct {
 	ID     string
 	Name   string
@@ -38,6 +41,12 @@ type Network struct {
 	Range  string // "" when the cluster picks addresses itself
 }
 
+// Disk is a block device a machine boots from or attaches. Ready reports
+// whether the cluster has finished preparing it; Failed, when non-empty, is
+// why it can never become ready. The API never returns a secret or image
+// content here, only metadata. Lost, from virtax rules 12, names the worker
+// whose local store lost the disk's newest writes, "" while some worker
+// holds them.
 type Disk struct {
 	ID           string
 	Name         string
@@ -52,6 +61,10 @@ type Disk struct {
 	ImageSays    *ImageSays // what the image it holds says its machine runs and reads
 }
 
+// ImageSays is what the OCI image a disk holds declares its machine should
+// run and read: command, args, and environment. It is nil when the disk holds
+// no image the cluster has inspected. The cluster never reports which of
+// these the configuration overrode; callers compare with Inside to tell.
 type ImageSays struct {
 	Command []string
 	Args    []string
@@ -67,6 +80,14 @@ type DiskSource struct {
 	CopyOf    string
 }
 
+// Machine is a microVM. Phase is stopped, running, paused, or hibernated;
+// WantedPhase is the phase the cluster is moving it to. On is the worker node
+// name, "" when unplaced. NetAddress and NetworkID describe the first net
+// device and are "" when none is attached. FromPoint names the point a fork
+// was captured from; the API clears it once the fork runs, so a reader cannot
+// rely on it being present. Waiting, when non-empty, is why the machine is
+// not running yet. The API never returns the machine's secret environment
+// values here; those come through Inside with their values redacted.
 type Machine struct {
 	ID          string
 	Name        string
@@ -110,6 +131,10 @@ type Egress struct {
 	Rules      []EgressRule
 }
 
+// EgressRule is one egress rule: an action (allow or deny) applied to traffic
+// toward an IPv4 block, for a protocol (tcp, udp, icmp, or "" for every
+// protocol) and a set of ports. Rules are tried in order; traffic no rule
+// matches is let out.
 type EgressRule struct {
 	Action   string // allow | deny
 	To       string // IPv4 block
@@ -117,6 +142,9 @@ type EgressRule struct {
 	Ports    []PortOrRange
 }
 
+// PortOrRange is a single port (IsSpan false, Port set) or an inclusive span
+// of ports (IsSpan true, From and To set). Exactly one form is set; the API
+// never returns both.
 type PortOrRange struct {
 	Port   uint32
 	From   uint32
@@ -132,6 +160,12 @@ type MachineStart struct {
 	PointID string
 }
 
+// MachineSpec is everything CreateMachine needs: how the machine boots (Start),
+// its size and growth ceilings, its command/args/environment, its optional net
+// device and egress policy, an optional worker pin, and its description.
+// MaxCPUs and MaxMemory of 0 let the machine grow no further than CPUs and
+// MemoryBytes. A nil Egress means no policy is set, which workers treat as
+// everything allowed out.
 type MachineSpec struct {
 	Start       MachineStart
 	CPUs        uint32
@@ -147,6 +181,11 @@ type MachineSpec struct {
 	Described   Described
 }
 
+// Host is a DNS name routed to a machine port. Mode is http, tls, or pass.
+// Ready reports whether the cluster considers the host fully ready (name
+// resolves and, for tls, a certificate is issued); Resolves and Wakes report
+// the individual conditions. The API never returns a host whose MachineID
+// points at a machine the caller cannot see.
 type Host struct {
 	ID            string
 	Hostname      string
@@ -162,6 +201,9 @@ type Host struct {
 	ProxyProtocol bool
 }
 
+// HostSpec is everything CreateHost needs: the hostname, mode, the machine
+// and port to route to, whether the host wakes a hibernated machine, whether
+// to send the proxy protocol header, and the description.
 type HostSpec struct {
 	Hostname      string
 	Mode          string
@@ -188,12 +230,19 @@ type Point struct {
 	Disks map[string]string
 }
 
+// PortTarget is the machine net port a public port or host routes to:
+// a machine, a named net device on it, and a port.
 type PortTarget struct {
 	MachineID string
 	Net       string
 	Port      uint32
 }
 
+// PublicPort is a public port allocated from a cluster range and routed to a
+// machine net port. Target is nil when the port is allocated but not yet
+// routed anywhere. From lists the source blocks allowed to connect; an empty
+// list allows every source. The API never returns a port outside the range it
+// was allocated from.
 type PublicPort struct {
 	ID       string
 	Range    string
@@ -207,6 +256,10 @@ type PublicPort struct {
 	Tags     []string
 }
 
+// PublicPortSpec is everything AllocatePort needs: the range to allocate
+// from, the protocol, an optional specific address and port (Port 0 lets the
+// cluster pick a free one), the target to route to, the allowed sources, and
+// the description.
 type PublicPortSpec struct {
 	Range     string
 	Protocol  string

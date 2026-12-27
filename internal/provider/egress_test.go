@@ -328,9 +328,9 @@ func machineObjectValue(t *testing.T, object tftypes.Object, attrs map[string]tf
 
 // An egress_all that is not known at plan, configured on its own, plans
 // the rules as removed on a machine that holds them. The plan Terraform
-// re-makes at apply knows the value and drops the rules, so a plan that kept
-// the prior ones failed at apply as inconsistent. Rules configured next to it
-// are left as configured, and an unknown rule list is left unknown.
+// re-makes at apply knows the value and drops the rules; a plan that kept
+// the prior ones would fail at apply as inconsistent. Rules configured next
+// to it are left as configured, and an unknown rule list is left unknown.
 func TestModifyPlanUnknownEgress(t *testing.T) {
 	ctx := context.Background()
 	rules := egressRuleList(t, rule("allow", "0.0.0.0/0", "tcp", []string{"80"}))

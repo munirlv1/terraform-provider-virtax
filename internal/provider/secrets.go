@@ -120,7 +120,7 @@ func secretStoreState(ctx context.Context, s *client.SecretStore, prior *secretS
 		},
 	}
 	if prior != nil {
-		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+		m.describedModel = m.adoptEmpty(prior.describedModel)
 	}
 	// Values are never returned; keep what the configuration supplied.
 	if prior != nil {
@@ -266,7 +266,7 @@ func registryCredentialState(ctx context.Context, c *client.RegistryCredential, 
 		},
 	}
 	if prior != nil {
-		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+		m.describedModel = m.adoptEmpty(prior.describedModel)
 	}
 	return m
 }

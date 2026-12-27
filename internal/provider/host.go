@@ -1,0 +1,217 @@
+package provider
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+)
+
+type hostResource struct{ baseResource }
+
+type hostModel struct {
+	ID            types.String `tfsdk:"id"`
+	Hostname      types.String `tfsdk:"hostname"`
+	Mode          types.String `tfsdk:"mode"`
+	MachineID     types.String `tfsdk:"machine_id"`
+	Port          types.Int64  `tfsdk:"port"`
+	Wakes         types.Bool   `tfsdk:"wakes"`
+	ProxyProtocol types.Bool   `tfsdk:"proxy_protocol"`
+	Ready         types.Bool   `tfsdk:"ready"`
+	Resolves      types.Bool   `tfsdk:"resolves"`
+	describedModel
+}
+
+func NewHostResource() resource.Resource { return &hostResource{} }
+
+func (r *hostResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_host"
+}
+
+func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "A virtax host: a DNS name the cluster serves, routed to a port of a machine. " +
+			"Creation waits until the host is ready (certificate issued).",
+		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
+			"id": idAttr(),
+			"hostname": schema.StringAttribute{
+				Required: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"mode": schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString("http"),
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+				Validators:  []validator.String{oneOfString{"http", "tls", "pass"}},
+				Description: "http, tls or pass.",
+			},
+			"machine_id": schema.StringAttribute{
+				Optional: true,
+				Description: "Machine connections go to; changing it re-points the host in place. " +
+					"Clearing it detaches the host (connections are refused) until a machine_id is set again.",
+			},
+			"port": schema.Int64Attribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(80),
+				Validators:  []validator.Int64{intBetween{1, 65535}},
+				Description: "Port on the machine.",
+			},
+			"wakes": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				PlanModifiers: []planmodifier.Bool{
+					keepStateUnlessConfigured{},
+					boolplanmodifier.RequiresReplace(),
+				},
+			},
+			"proxy_protocol": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				PlanModifiers: []planmodifier.Bool{
+					keepStateUnlessConfigured{},
+					boolplanmodifier.RequiresReplace(),
+				},
+			},
+			"ready": schema.BoolAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+			},
+			"resolves": schema.BoolAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+			},
+		}),
+	}
+}
+
+func (r *hostResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+func hostState(ctx context.Context, h *client.Host, prior *hostModel) hostModel {
+	m := hostModel{
+		ID:            types.StringValue(h.ID),
+		Hostname:      types.StringValue(h.Hostname),
+		Mode:          types.StringValue(h.Mode),
+		Port:          types.Int64Value(int64(h.Port)),
+		Wakes:         types.BoolValue(h.Wakes),
+		ProxyProtocol: types.BoolValue(h.ProxyProtocol),
+		Ready:         types.BoolValue(h.Ready),
+		Resolves:      types.BoolValue(h.Resolves),
+		describedModel: describedModel{
+			Name:   types.StringValue(h.Name),
+			Labels: labelsValue(ctx, h.Labels),
+			Tags:   listValue(h.Tags),
+		},
+	}
+	if prior != nil {
+		m.describedModel = m.adoptEmpty(prior.describedModel)
+	}
+	// No machine from the API means the host is detached; keeping the prior
+	// one would hide the detach from the next plan. An explicitly empty
+	// configured machine_id is kept, since "" and null are different to the
+	// framework.
+	m.MachineID = optionalString(h.MachineID)
+	if prior != nil {
+		m.MachineID = adoptEmptyString(m.MachineID, prior.MachineID)
+	}
+	if prior != nil && h.Port == 0 {
+		m.Port = prior.Port
+	}
+	return m
+}
+
+func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan hostModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	h, err := r.client.CreateHost(ctx, client.HostSpec{
+		Hostname:      plan.Hostname.ValueString(),
+		Mode:          plan.Mode.ValueString(),
+		MachineID:     plan.MachineID.ValueString(),
+		Port:          uint32(plan.Port.ValueInt64()),
+		Wakes:         plan.Wakes.ValueBool(),
+		ProxyProtocol: plan.ProxyProtocol.ValueBool(),
+		Described:     plan.toClient(ctx, &resp.Diagnostics),
+	})
+	if err != nil {
+		resp.Diagnostics.AddError("Create host failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, hostState(ctx, h, &plan))...)
+}
+
+func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state hostModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	read(ctx, state.ID.ValueString(), r.client.GetHost, "Read host failed",
+		readState{&resp.Diagnostics, resp.State.RemoveResource, func(v any) diag.Diagnostics {
+			return resp.State.Set(ctx, v.(hostModel))
+		}}, func(h *client.Host) any { return hostState(ctx, h, &state) })
+}
+
+func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state hostModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := plan.ID.ValueString()
+	h, err := r.client.UpdateHost(ctx, id, plan.toClient(ctx, &resp.Diagnostics))
+	if err != nil {
+		resp.Diagnostics.AddError("Update host failed", err.Error())
+		return
+	}
+	// Clearing machine_id detaches the host (to=nil), whatever port says; a
+	// port change re-points it.
+	if emptyString(plan.MachineID) && !emptyString(state.MachineID) {
+		h, err = r.client.DetachHost(ctx, id)
+	} else if plan.MachineID.ValueString() != state.MachineID.ValueString() ||
+		plan.Port.ValueInt64() != state.Port.ValueInt64() {
+		h, err = r.client.PointHost(ctx, id, plan.MachineID.ValueString(), uint32(plan.Port.ValueInt64()))
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Point host failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, hostState(ctx, h, &plan))...)
+}
+
+func (r *hostResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state hostModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	trackedDelete(ctx, state.ID.ValueString(), r.client.RemoveHost, "Delete host failed", &resp.Diagnostics)
+}
+
+func (r *hostResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}

@@ -61,7 +61,7 @@ func networkState(ctx context.Context, n *client.Network, prior *networkModel) n
 		},
 	}
 	if prior != nil {
-		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+		m.describedModel = m.adoptEmpty(prior.describedModel)
 	}
 	if n.Range != "" {
 		m.Range = types.StringValue(n.Range)
@@ -266,7 +266,7 @@ func diskState(ctx context.Context, d *client.Disk, prior *diskModel) diskModel 
 		},
 	}
 	if prior != nil {
-		m.describedModel = m.describedModel.adoptEmpty(prior.describedModel)
+		m.describedModel = m.adoptEmpty(prior.describedModel)
 	}
 	if prior != nil {
 		m.Image, m.URL, m.CopyOf = prior.Image, prior.URL, prior.CopyOf

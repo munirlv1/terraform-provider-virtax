@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="300" viewBox="0 0 920 300" role="img" aria-label="Terraform plan, apply and destroy talk to terraform-provider-virtax, which calls the virtax control API over gRPC with a Bearer key to manage cluster machines, disks, networks and points">
+  <style>
+    .box{fill:#0d1117;stroke:#e6edf3;stroke-width:1.5}
+    .arrow{stroke:#e6edf3;stroke-width:1.5;fill:none;marker-end:url(#head)}
+    .t{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;fill:#e6edf3}
+    .ts{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;fill:#9da7b1}
+    .cap{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;fill:#7d8590}
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#e6edf3"/>
+    </marker>
+  </defs>
+  <rect width="920" height="300" fill="#0d1117"/>
+
+  <!-- Terraform -->
+  <rect class="box" x="20" y="100" width="180" height="70"/>
+  <text class="t" x="110" y="130" text-anchor="middle">Terraform</text>
+  <text class="ts" x="110" y="152" text-anchor="middle">plan / apply / destroy</text>
+
+  <!-- arrow 1 -->
+  <line class="arrow" x1="200" y1="135" x2="268" y2="135"/>
+
+  <!-- Provider -->
+  <rect class="box" x="270" y="85" width="240" height="100"/>
+  <text class="t" x="390" y="120" text-anchor="middle">terraform-provider-virtax</text>
+  <text class="ts" x="390" y="142" text-anchor="middle">9 resources, 4 data sources</text>
+  <text class="ts" x="390" y="162" text-anchor="middle">plugin protocol v6</text>
+
+  <!-- arrow 2 -->
+  <line class="arrow" x1="510" y1="135" x2="578" y2="135"/>
+  <text class="ts" x="544" y="122" text-anchor="middle">gRPC</text>
+  <text class="ts" x="544" y="158" text-anchor="middle">Bearer key</text>
+
+  <!-- Control API -->
+  <rect class="box" x="580" y="100" width="180" height="70"/>
+  <text class="t" x="670" y="130" text-anchor="middle">virtax control API</text>
+  <text class="ts" x="670" y="152" text-anchor="middle">:7400 or ingress :443</text>
+
+  <!-- arrow 3 -->
+  <line class="arrow" x1="760" y1="135" x2="828" y2="135"/>
+
+  <!-- Cluster -->
+  <rect class="box" x="830" y="85" width="80" height="100"/>
+  <text class="t" x="870" y="118" text-anchor="middle">cluster</text>
+  <text class="ts" x="870" y="140" text-anchor="middle">machine</text>
+  <text class="ts" x="870" y="156" text-anchor="middle">disk</text>
+  <text class="ts" x="870" y="172" text-anchor="middle">network</text>
+  <text class="ts" x="870" y="188" text-anchor="middle">point</text>
+
+  <!-- caption -->
+  <text class="cap" x="20" y="255">drift is refreshed from the API on every plan;</text>
+  <text class="cap" x="20" y="273">destroy removes what apply made.</text>
+</svg>

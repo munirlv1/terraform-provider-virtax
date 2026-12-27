@@ -33,8 +33,8 @@ func TestValidateEgressConfigActionToUnknown(t *testing.T) {
 	}
 }
 
-// Known values are still checked exactly as before: an unknown must not
-// loosen the check for a value that is there.
+// Known values are still checked exactly: an unknown must not loosen the
+// check for a value that is there.
 func TestValidateEgressConfigKnownValuesStillChecked(t *testing.T) {
 	ctx := context.Background()
 	attrs := egressRuleObjectType().(types.ObjectType).AttrTypes

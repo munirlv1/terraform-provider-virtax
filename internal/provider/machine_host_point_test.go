@@ -170,7 +170,7 @@ func TestMachineStateInside(t *testing.T) {
 	}
 }
 
-// M1: egress is compared with what the cluster reports, not the old state.
+// Egress is compared with what the cluster reports, not the prior state.
 func TestEgressChanged(t *testing.T) {
 	deny := &client.Egress{Rules: []client.EgressRule{
 		{Action: "deny", To: "0.0.0.0/0", Protocol: "tcp", Ports: []client.PortOrRange{{Port: 25}}},

@@ -1,5 +1,13 @@
 # terraform-provider-virtax
 
+[![CI](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml/badge.svg)](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/munirlv1/terraform-provider-virtax?sort=semver)](https://github.com/munirlv1/terraform-provider-virtax/releases/latest)
+[![Registry](https://img.shields.io/badge/registry-munirlv1%2Fvirtax-844FBA?logo=terraform)](https://registry.terraform.io/providers/munirlv1/virtax)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-light.svg#gh-light-mode-only)
+![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-dark.svg#gh-dark-mode-only)
+
 ## The problem
 
 If you run a [virtax](https://github.com/boxd-sh/virtax) cluster, the official
@@ -145,15 +153,17 @@ from it, then destroys everything and verifies the inventories are empty.
 
 ## Hackathon scope and verification
 
-Built solo for the **virtax holiday hackathon** (Dec 2026 – Jan 2027):
-9 resources and 4 data sources over the cluster's gRPC control API, machine
-egress policy (`egress_all`/`egress_rules`), write-only secret handling,
-pins, full CRUD with wait-for-ready semantics, in-place resize, import (by
-id and, where unambiguous, by name), and drift refresh. Registry packaging
-lives in [`docs/`](docs/), the manifest, GoReleaser config, CI/release
-workflows, and [`CHANGELOG.md`](CHANGELOG.md).
+This provider was built solo during the **virtax holiday hackathon**
+(Dec 2026 – Jan 2027). What it does today stands on its own: 9 resources and
+4 data sources over the cluster's gRPC control API, machine egress policy
+(`egress_all`/`egress_rules`), write-only secret handling, pins, full CRUD
+with wait-for-ready semantics, in-place resize, import (by id and, where
+unambiguous, by name), and drift refresh. Registry packaging lives in
+[`docs/`](docs/), the manifest, GoReleaser config, CI/release workflows, and
+[`CHANGELOG.md`](CHANGELOG.md).
 
-Verification, as it stands:
+The hackathon served as the verification exercise for all of this. The
+evidence, which remains valid after the event:
 
 - Unit tests run in CI on every push
   ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
@@ -381,13 +391,30 @@ Import formats per resource (the `docs/resources/*.md` pages repeat each):
 
 ## Performance
 
-Apply time is dominated by the cluster, not the provider. On the test cluster
-(a single-node virtax 0.1.23, December 2026), a `demo` apply took roughly 19 s
-— mostly the disk's OCI image fetch and the VM boot — and a 16-resource stack
-refreshed and planned in a fraction of a second. The provider's own RPCs are
-in the millisecond range. The provider keeps one gRPC connection (with
-keepalive) for a run and re-creates it only when the settings change. Measure
-your own numbers with `scripts/benchmark.sh` against your cluster.
+Apply time is dominated by the cluster, not the provider. The figures below
+are **approximate, single-observation numbers**, not a benchmark: they come
+from watching individual applies during development, not from a controlled,
+repeated measurement.
+
+What was observed, and on what:
+
+- **Cluster under test:** a single-node virtax **0.1.23** cluster (one
+  control node and one worker on the same host), December 2026.
+- **Topology:** small — the `demo` stack (one network, one image disk, one
+  machine) and a 16-resource stack used during development.
+- **What was seen:** a `demo` apply took on the order of **20 seconds**,
+  almost all of it the disk's OCI image fetch and the VM boot; refreshing and
+  planning the 16-resource stack felt **sub-second**. The provider's own RPCs
+  are in the millisecond range.
+- **Caveats:** these were not timed with a stopwatch across repeated runs,
+  the image cache was warm for some observations and cold for others, and no
+  cache state was recorded per measurement. Treat them as ballpark figures
+  that show where the time goes (the cluster), not as precise numbers.
+
+The provider keeps one gRPC connection (with keepalive) for a run and
+re-creates it only when the settings change. To get numbers you can trust for
+your own cluster, measure with `scripts/benchmark.sh` against it, and record
+the virtax version, cluster size, run count, and cache state alongside them.
 
 ## Data sources
 
