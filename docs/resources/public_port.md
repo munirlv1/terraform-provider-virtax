@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_public_port Resource - virtax"
+subcategory: "Networking"
 description: |-
   A public port allocated from a cluster port range and routed to a machine's net port.
 ---

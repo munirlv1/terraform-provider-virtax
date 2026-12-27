@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_disk Resource - virtax"
+subcategory: "Storage"
 description: |-
   A virtax disk: empty, made from an OCI image, from a raw image URL, or a copy of another disk.
 ---

@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_network Resource - virtax"
+subcategory: "Networking"
 description: |-
   A virtax network machines attach net devices to.
 ---

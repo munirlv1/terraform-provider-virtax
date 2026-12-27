@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_point Data Source - virtax"
+subcategory: "Machines"
 description: |-
   Look up an existing virtax point by id or name.
 ---

@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_machine Data Source - virtax"
+subcategory: "Machines"
 description: |-
   Look up an existing virtax machine by id or name.
 ---

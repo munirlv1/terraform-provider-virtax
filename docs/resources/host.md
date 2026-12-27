@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_host Resource - virtax"
+subcategory: "Networking"
 description: |-
   A DNS name served by the cluster and routed to a port of a machine.
 ---

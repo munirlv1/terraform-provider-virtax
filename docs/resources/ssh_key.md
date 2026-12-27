@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_ssh_key Resource - virtax"
+subcategory: "Access"
 description: |-
   A public SSH key authorized at a virtax SSH gateway, so it may sign in to the gateway's machine.
 ---
@@ -22,7 +23,7 @@ Read looks the key up among the gateway's keys by its public key and refreshes
 ```terraform
 resource "virtax_ssh_key" "deploy" {
   gateway_id = "gtw_..."
-  public_key = file("~/.ssh/id_ed25519.pub")
+  public_key = file(pathexpand("~/.ssh/id_ed25519.pub"))
   users      = ["ubuntu"]
   name       = "deploy"
 }

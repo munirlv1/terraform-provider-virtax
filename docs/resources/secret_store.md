@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_secret_store Resource - virtax"
+subcategory: "Secrets"
 description: |-
   A store of secret values that machines read as variables or files, and that registry credentials sign in with.
 ---

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Import by id only.
+terraform import virtax_host.app hst_...

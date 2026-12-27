@@ -1,0 +1,126 @@
+---
+page_title: "Getting started with the virtax provider"
+subcategory: "Guides"
+description: |-
+  Set up the provider, create a network, a disk, and a machine, and take your first look at state and drift.
+---
+
+# Getting started
+
+The provider manages resources on a running [virtax](https://github.com/boxd-sh/virtax)
+cluster through its gRPC control API. It does not install or bootstrap a
+cluster — that is `virtaxinstall`'s job. You need a cluster you can reach and
+an API key (`vx key create`, or the operator key), and Terraform 1.5+.
+
+## Configure the provider
+
+```terraform
+terraform {
+  required_providers {
+    virtax = {
+      source = "munirlv1/virtax"
+    }
+  }
+}
+
+# Endpoint and API key default to VIRTAX_API and VIRTAX_API_KEY,
+# the same environment variables `vx` reads.
+provider "virtax" {}
+```
+
+Export the same variables `vx` uses, then init and apply:
+
+```sh
+export VIRTAX_API=127.0.0.1        # bare host/IP = gRPC :7400; or https://api.example.com
+export VIRTAX_API_KEY=...          # from `vx key create` or the operator key
+terraform init && terraform apply
+```
+
+`endpoint` and `api_key` can also be set as provider attributes. An endpoint
+that is not `https://` travels unencrypted (API key included), which is normal
+inside the cluster network; the provider warns when it sees one from outside
+that shape.
+
+## Create a first machine
+
+A machine boots from a disk; a disk can be made from an OCI image; a machine
+attaches to a network to be addressed. Creation waits until the cluster
+reports the machine `running`:
+
+```terraform
+resource "virtax_network" "demo" {
+  name  = "demo"
+  range = "10.70.0.0/24"
+}
+
+resource "virtax_disk" "nginx" {
+  name  = "nginx-boot"
+  image = "docker.io/library/nginx:1.29"
+}
+
+resource "virtax_machine" "web" {
+  name       = "web"
+  disk_id    = virtax_disk.nginx.id
+  network_id = virtax_network.demo.id
+  cpus       = 1
+}
+
+output "machine_ip" { value = virtax_machine.web.ip_address }
+output "machine_phase" { value = virtax_machine.web.phase }
+```
+
+```sh
+terraform apply
+curl http://$(terraform output -raw machine_ip)
+```
+
+The same example lives in [`examples/demo`](https://github.com/munirlv1/terraform-provider-virtax/tree/main/examples/demo).
+
+## Read what apply did
+
+- `terraform state list` — every object the provider made: one network, one
+  disk, one machine.
+- `terraform plan` — right after an apply this shows no changes. Change
+  something on the cluster out of band (stop the machine with `vx`, for
+  example) and the plan shows the drift; apply puts it back.
+- `terraform destroy` — stops and removes the machine, then the disk and
+  network.
+
+## Change things Terraform's way
+
+- **Resize.** Change `cpus` or `memory_bytes` and the machine is resized in
+  place — no destroy. Growth is capped by `max_cpus` / `max_memory_bytes`,
+  fixed at create.
+- **Start and stop.** Set `running = false` and the machine is stopped; set it
+  back and it starts, with the apply waiting for the phase.
+- **Rename.** Most resources take a `name`; renaming updates the cluster
+  object in place.
+
+## Existing objects
+
+Bring objects made outside Terraform under management with
+`terraform import` — by id, and for several resources by name:
+
+```sh
+terraform import virtax_machine.web mch_...
+terraform import virtax_network.demo demo
+```
+
+Per-resource import formats are in each
+[`docs/resources/`](https://github.com/munirlv1/terraform-provider-virtax/tree/main/docs/resources)
+page. To just read an existing object without managing it, use a data source:
+
+```terraform
+data "virtax_machine" "web" {
+  name = "web"
+}
+```
+
+## Where to go next
+
+- [Points and forks](./points-and-forks.md) — capture a machine and fork
+  clones from the capture.
+- The example stacks under
+  [`examples/`](https://github.com/munirlv1/terraform-provider-virtax/tree/main/examples):
+  `demo`, `web-server` (public port + point + fork), `point-fork`, and
+  `host`.

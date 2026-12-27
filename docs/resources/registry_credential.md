@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_registry_credential Resource - virtax"
+subcategory: "Secrets"
 description: |-
   A registry sign-in the cluster uses to pull private images; its password is a secret in a store.
 ---

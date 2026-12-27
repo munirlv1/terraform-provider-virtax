@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_disk Data Source - virtax"
+subcategory: "Storage"
 description: |-
   Look up an existing virtax disk by id or name.
 ---

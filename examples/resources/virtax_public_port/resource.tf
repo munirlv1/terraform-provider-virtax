@@ -1,0 +1,20 @@
+# The machine to route to must exist. The port range name comes from
+# `vx range list`.
+resource "virtax_machine" "web" {
+  name       = "web"
+  disk_id    = "dsk_..."
+  network_id = "net_..."
+}
+
+resource "virtax_public_port" "http" {
+  range       = "ports"
+  protocol    = "tcp"
+  machine_id  = virtax_machine.web.id
+  net         = "net0"
+  target_port = 80
+
+  # Optional: restrict who may reach the port. Empty allows everyone.
+  from = ["203.0.113.0/24"]
+
+  labels = { service = "web" }
+}

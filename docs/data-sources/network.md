@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_network Data Source - virtax"
+subcategory: "Networking"
 description: |-
   Look up an existing virtax network by id or name.
 ---

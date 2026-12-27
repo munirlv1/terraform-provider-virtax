@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_point Resource - virtax"
+subcategory: "Machines"
 description: |-
   A point captured from a machine: memory and disks marked together, ready to fork new machines from.
 ---

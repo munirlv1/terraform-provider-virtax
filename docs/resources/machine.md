@@ -1,5 +1,6 @@
 ---
 page_title: "virtax_machine Resource - virtax"
+subcategory: "Machines"
 description: |-
   A virtax machine (microVM) booted from a disk or forked from a point.
 ---
