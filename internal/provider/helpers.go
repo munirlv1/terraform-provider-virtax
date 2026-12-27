@@ -209,7 +209,6 @@ func explicitlyEmptyList(list types.List) bool {
 	return !list.IsNull() && !list.IsUnknown() && len(list.Elements()) == 0
 }
 
-// explicitlyEmptyMap is explicitlyEmptyList for maps.
 func explicitlyEmptyMap(m types.Map) bool {
 	return !m.IsNull() && !m.IsUnknown() && len(m.Elements()) == 0
 }
@@ -568,7 +567,7 @@ func importByNameOrID[T any](ctx context.Context, kind, idOrName string,
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), resource.ImportStateRequest{ID: id}, resp)
 }
 
-// readOrDrop reports whether err means the resource is gone: the
+// gone reports whether err means the resource is gone: the
 // caller then removes it from state so Terraform plans a recreate.
 func gone(err error) bool {
 	return errors.Is(err, client.ErrNotFound)

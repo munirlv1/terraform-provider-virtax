@@ -1,7 +1,7 @@
 name: CI
 
 # Build, vet and unit-test the provider on every push and pull request.
-# No secrets and no cluster are needed: these run against mocks only.
+# No secrets and no cluster are needed: unit tests only.
 on:
   push:
     branches: [main]

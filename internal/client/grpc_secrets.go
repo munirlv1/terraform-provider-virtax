@@ -14,8 +14,6 @@ import (
 	"github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 )
 
-// --- secrets ---
-
 func toSecretStore(s *machinepb.SecretStore) *SecretStore {
 	return &SecretStore{
 		ID: s.GetId(), Name: s.GetName(), Labels: s.GetLabels(), Tags: s.GetTags(),
@@ -54,8 +52,6 @@ func (c *grpcClient) RemoveSecretStore(ctx context.Context, id string) error {
 	_, err := c.secrets.RemoveStore(ctx, &secretpb.RemoveStoreRequest{Store: id})
 	return wrap("remove secret store", err)
 }
-
-// --- registry credentials ---
 
 func toRegistryCredential(r *machinepb.RegistryCredential) *RegistryCredential {
 	out := &RegistryCredential{
@@ -104,8 +100,6 @@ func (c *grpcClient) RemoveRegistryCredential(ctx context.Context, id string) er
 	_, err := c.registries.Remove(ctx, &registrypb.RemoveRequest{Credential: id})
 	return wrap("remove registry credential", err)
 }
-
-// --- SSH keys at a gateway ---
 
 func toSSHKey(k *clusterpb.SshKey, gateway string) *SSHKey {
 	return &SSHKey{
@@ -181,8 +175,6 @@ func (c *grpcClient) RevokeSSHKey(ctx context.Context, gateway, keyID string) er
 	_, err := c.gateways.Revoke(ctx, &gatewaypb.RevokeRequest{Gateway: gateway, Key: keyID})
 	return wrap("revoke ssh key", err)
 }
-
-// --- machine environment (variables, secret variables, secret files) ---
 
 func envRef(v EnvValue) *machinepb.EnvValue {
 	if v.Secret != nil {

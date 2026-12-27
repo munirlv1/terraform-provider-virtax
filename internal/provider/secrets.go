@@ -28,8 +28,6 @@ import (
 // since it also becomes an environment variable name or a file when used.
 var secretNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 
-// --- virtax_secret_store ---
-
 type secretStoreResource struct{ baseResource }
 
 type secretStoreModel struct {
@@ -202,8 +200,6 @@ func (r *secretStoreResource) ImportState(ctx context.Context, req resource.Impo
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// --- virtax_registry_credential ---
-
 type registryCredentialResource struct{ baseResource }
 
 type registryCredentialModel struct {
@@ -340,8 +336,6 @@ func (r *registryCredentialResource) ImportState(ctx context.Context, req resour
 		func(v *client.RegistryCredential) string { return v.ID },
 		func(v *client.RegistryCredential) string { return v.Name }, resp)
 }
-
-// --- virtax_ssh_key ---
 
 type sshKeyResource struct{ baseResource }
 

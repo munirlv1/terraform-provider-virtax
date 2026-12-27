@@ -280,8 +280,6 @@ func strptr(s string) *string {
 	return &s
 }
 
-// --- network ---
-
 func toNetwork(n *machinepb.Network) *Network {
 	return &Network{
 		ID: n.GetId(), Name: n.GetName(), Labels: n.GetLabels(),
@@ -317,8 +315,6 @@ func (c *grpcClient) RemoveNetwork(ctx context.Context, id string) error {
 	_, err := c.networks.Remove(ctx, &networkpb.RemoveRequest{Network: id})
 	return wrap("remove network", err)
 }
-
-// --- disk ---
 
 func toDisk(d *machinepb.Disk) *Disk {
 	arch := ""
@@ -411,8 +407,6 @@ func (c *grpcClient) RemoveDisk(ctx context.Context, id string) error {
 	_, err := c.disks.Remove(ctx, &diskpb.RemoveRequest{Disk: id})
 	return wrap("remove disk", err)
 }
-
-// --- machine ---
 
 func phaseName(p machinepb.Phase) string {
 	switch p {
@@ -864,7 +858,6 @@ func (c *grpcClient) StopMachine(ctx context.Context, id string, force bool) (*M
 	return c.waitPhase(ctx, id, "stopped")
 }
 
-// ResumeMachine resumes a paused machine and waits until it is running.
 func (c *grpcClient) ResumeMachine(ctx context.Context, id string) (*Machine, error) {
 	if _, err := c.machines.Resume(ctx, &machinectlpb.ResumeRequest{Machine: id}); err != nil {
 		return nil, wrap("resume machine", err)
@@ -872,7 +865,6 @@ func (c *grpcClient) ResumeMachine(ctx context.Context, id string) (*Machine, er
 	return c.waitPhase(ctx, id, "running")
 }
 
-// WakeMachine wakes a hibernated machine and waits until it is running.
 func (c *grpcClient) WakeMachine(ctx context.Context, id string) (*Machine, error) {
 	if _, err := c.machines.Wake(ctx, &machinectlpb.WakeRequest{Machine: id}); err != nil {
 		return nil, wrap("wake machine", err)
@@ -886,8 +878,6 @@ func (c *grpcClient) RemoveMachine(ctx context.Context, id string) error {
 	_, err := c.machines.Remove(ctx, &machinectlpb.RemoveRequest{Machine: id})
 	return wrap("remove machine", err)
 }
-
-// --- host ---
 
 func toHost(h *clusterpb.Host) *Host {
 	mode := "http"
@@ -970,8 +960,6 @@ func (c *grpcClient) RemoveHost(ctx context.Context, id string) error {
 	return wrap("remove host", err)
 }
 
-// --- point ---
-
 func toPoint(p *machinepb.Point) *Point {
 	out := &Point{
 		ID: p.GetId(), Of: p.GetOf(), Name: p.GetName(), Labels: p.GetLabels(),
@@ -1037,8 +1025,6 @@ func (c *grpcClient) RemovePoint(ctx context.Context, id string) error {
 	_, err := c.points.Remove(ctx, &pointpb.RemoveRequest{Point: id})
 	return wrap("remove point", err)
 }
-
-// --- public port ---
 
 func toPort(p *clusterpb.PublicPort) *PublicPort {
 	protocol := "tcp"

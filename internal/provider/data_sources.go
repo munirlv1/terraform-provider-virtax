@@ -71,8 +71,6 @@ func lookup[T any](ctx context.Context, c client.Client, id, name types.String,
 	return oneMatch(items, kind, fmt.Sprintf("name %q", name.ValueString()), idOf, nameOf)
 }
 
-// --- virtax_machine ---
-
 type machineDataSource struct{ baseDataSource }
 
 type machineDataSourceModel struct {
@@ -152,8 +150,6 @@ func (d *machineDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 }
 
-// --- virtax_network ---
-
 type networkDataSource struct{ baseDataSource }
 
 type networkDataSourceModel struct {
@@ -207,8 +203,6 @@ func (d *networkDataSource) Read(ctx context.Context, req datasource.ReadRequest
 		Tags:       listValue(n.Tags),
 	})...)
 }
-
-// --- virtax_disk ---
 
 type diskDataSource struct{ baseDataSource }
 
@@ -282,8 +276,6 @@ func (d *diskDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		Tags:         listValue(disk.Tags),
 	})...)
 }
-
-// --- virtax_point ---
 
 type pointDataSource struct{ baseDataSource }
 

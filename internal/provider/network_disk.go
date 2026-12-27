@@ -15,8 +15,6 @@ import (
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
-// --- virtax_network ---
-
 type networkResource struct{ baseResource }
 
 type networkModel struct {
@@ -131,8 +129,6 @@ func (r *networkResource) ImportState(ctx context.Context, req resource.ImportSt
 		func(v *client.Network) string { return v.ID },
 		func(v *client.Network) string { return v.Name }, resp)
 }
-
-// --- virtax_disk ---
 
 type diskResource struct{ baseResource }
 

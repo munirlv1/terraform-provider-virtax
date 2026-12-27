@@ -39,7 +39,7 @@ func (p *virtaxProvider) Metadata(_ context.Context, _ provider.MetadataRequest,
 
 func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = providerschema.Schema{
-		Description: "Manage virtax cluster resources (networks, disks, machines, hosts, points) through the cluster control API.",
+		Description: "Manage virtax networks, disks, microVMs, points, hosts, public ports, secret stores, registry credentials, SSH keys, and net-device egress through a virtax cluster's control API.",
 		Attributes: map[string]providerschema.Attribute{
 			"endpoint": providerschema.StringAttribute{
 				Optional: true,

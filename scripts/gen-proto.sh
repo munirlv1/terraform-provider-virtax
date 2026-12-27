@@ -7,8 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 command -v protoc >/dev/null || { echo "protoc not found"; exit 1; }
-command -v protoc-gen-go >/dev/null || { echo "protoc-gen-go not found: go install google.golang.org/protobuf/cmd/protoc-gen-go@latest"; exit 1; }
-command -v protoc-gen-go-grpc >/dev/null || { echo "protoc-gen-go-grpc not found: go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest"; exit 1; }
+command -v protoc-gen-go >/dev/null || { echo "protoc-gen-go not found: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6"; exit 1; }
+command -v protoc-gen-go-grpc >/dev/null || { echo "protoc-gen-go-grpc not found: go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2"; exit 1; }
 
 MOD=github.com/munirlv1/terraform-provider-virtax/internal/gen
 mkdir -p internal/gen

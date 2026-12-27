@@ -26,8 +26,6 @@ import (
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
-// --- virtax_machine ---
-
 type machineResource struct{ baseResource }
 
 type machineModel struct {
@@ -1236,8 +1234,6 @@ func (r *machineResource) ImportState(ctx context.Context, req resource.ImportSt
 		func(v *client.Machine) string { return v.Name }, resp)
 }
 
-// --- virtax_host ---
-
 type hostResource struct{ baseResource }
 
 type hostModel struct {
@@ -1434,8 +1430,6 @@ func (r *hostResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 func (r *hostResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
-
-// --- virtax_point ---
 
 type pointResource struct{ baseResource }
 

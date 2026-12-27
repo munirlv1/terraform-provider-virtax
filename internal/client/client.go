@@ -52,7 +52,6 @@ type Disk struct {
 	ImageSays    *ImageSays // what the image it holds says its machine runs and reads
 }
 
-// ImageSays is what an image says its machine runs and reads.
 type ImageSays struct {
 	Command []string
 	Args    []string
@@ -280,8 +279,8 @@ type SecretFile struct {
 
 // Client is every control-API call the provider makes. Create-style
 // calls wait: disks/points/hosts through their Ready RPC, machines by
-// polling Get until the phase arrives (the SDKs follow Cluster/Events;
-// polling is the MVP simplification, see RESEARCH.md).
+// following the cluster event stream until the phase arrives, with a
+// periodic Get as fallback.
 type Client interface {
 	CreateNetwork(ctx context.Context, rangeCIDR string, d Described) (*Network, error)
 	GetNetwork(ctx context.Context, id string) (*Network, error)
