@@ -58,6 +58,7 @@ type Disk struct {
 	Architecture string     // "x86_64", "arm64", or "" when not said
 	Pinned       bool       // the cluster is keeping it on workers
 	Lost         string     // from rules 12: the worker whose local store lost the disk's newest writes, "" while it holds them
+	Doubtful     string     // from rules 5: why what the disk holds cannot be vouched for, "" while it can; rules 13 put a doubtful disk to no new use
 	ImageSays    *ImageSays // what the image it holds says its machine runs and reads
 }
 
@@ -228,7 +229,8 @@ type Point struct {
 	Tags        []string
 	Ready       bool
 	Failed      string
-	Pinned      bool // the cluster is keeping it on workers
+	Doubtful    string // from rules 5: why what the point holds cannot be vouched for, "" while it can; rules 13 put a doubtful point to no new use
+	Pinned      bool   // the cluster is keeping it on workers
 	Kind        string
 	CPUs        uint32
 	MemoryBytes uint64

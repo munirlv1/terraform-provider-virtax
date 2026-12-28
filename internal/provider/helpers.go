@@ -77,6 +77,15 @@ func optionalString(v string) types.String {
 	return types.StringValue(v)
 }
 
+// optionalInt64 reads 0 as null, for API counts that mean "not there"
+// (a detached host's port) rather than a real zero.
+func optionalInt64(v uint32) types.Int64 {
+	if v == 0 {
+		return types.Int64Null()
+	}
+	return types.Int64Value(int64(v))
+}
+
 // adoptWhenEmpty preserves immutable-source values on reads and requires
 // replacement when an existing object gains or changes one. Import refresh has
 // non-null prior state too, so configuration cannot be adopted there without

@@ -53,6 +53,21 @@ func objectWithDataSource(t *testing.T, sch datasourceSchema, cfg any) tftypes.V
 		if !want.LookupName.IsNull() {
 			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
 		}
+	case machineDataSourceModel:
+		values["id"] = tftypes.NewValue(objType.AttributeTypes["id"], want.ID.ValueString())
+		if !want.LookupName.IsNull() {
+			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
+		}
+	case diskDataSourceModel:
+		values["id"] = tftypes.NewValue(objType.AttributeTypes["id"], want.ID.ValueString())
+		if !want.LookupName.IsNull() {
+			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
+		}
+	case pointDataSourceModel:
+		values["id"] = tftypes.NewValue(objType.AttributeTypes["id"], want.ID.ValueString())
+		if !want.LookupName.IsNull() {
+			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
+		}
 	default:
 		t.Fatalf("unsupported data source config %T", cfg)
 	}
@@ -158,6 +173,41 @@ func readPublicPortDataSource(t *testing.T, c client.Client, cfg publicPortDataS
 	return got, out.Diagnostics
 }
 
+// machineStub answers GetMachine, the one read the machine data source
+// makes. Anything else reaching it is a bug the nil result catches.
+type machineStub struct {
+	client.Client
+	machine *client.Machine
+}
+
+func (s *machineStub) GetMachine(context.Context, string) (*client.Machine, error) {
+	return s.machine, nil
+}
+
+func readMachineDataSource(t *testing.T, c client.Client, cfg machineDataSourceModel) (machineDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	d := &machineDataSource{}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("machine data source schema: %s", resp.Diagnostics)
+	}
+	sch := resp.Schema
+	configureDataSource(t, d, c)
+	raw := objectWithDataSource(t, sch, cfg)
+	config := tfsdk.Config{Schema: sch, Raw: raw}
+	out := &datasource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: raw}}
+	d.Read(ctx, datasource.ReadRequest{Config: config}, out)
+	var got machineDataSourceModel
+	if !out.Diagnostics.HasError() {
+		if diags := out.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("machine state: %v", diags)
+		}
+	}
+	return got, out.Diagnostics
+}
+
 func TestHostDataSourceReadsByID(t *testing.T) {
 	stub := &hostPortStub{host: &client.Host{
 		ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com",
@@ -251,6 +301,205 @@ func TestPublicPortDataSourceLookupError(t *testing.T) {
 	})
 	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "Read public port failed") {
 		t.Fatalf("public port lookup error = %v", diags)
+	}
+}
+
+// A hibernated machine's from names its memory snapshot ("<machine-id>.<snapshot>"),
+// not a fork origin: the data source must not read it as point_id, the way the
+// resource's originOf filters it.
+func TestMachineDataSourceIgnoresHibernationProvenanceAsPoint(t *testing.T) {
+	stub := &machineStub{machine: &client.Machine{
+		ID: "mch_0123456789abcdef0123", Name: "web", Phase: "hibernated",
+		FromPoint: "mch_0123456789abcdef0123.18f5525cd26d4c90",
+	}}
+	got, diags := readMachineDataSource(t, stub, machineDataSourceModel{
+		ID: types.StringValue("mch_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("machine data source read: %s", diags)
+	}
+	if !got.PointID.IsNull() {
+		t.Fatalf("point_id = %q, want null: a snapshot id is not a fork origin", got.PointID.ValueString())
+	}
+}
+
+// A real fork origin that looks like a point ID reads as point_id.
+func TestMachineDataSourceReadsForkOrigin(t *testing.T) {
+	stub := &machineStub{machine: &client.Machine{
+		ID: "mch_0123456789abcdef0123", Name: "fork", Phase: "running",
+		FromPoint: "pnt_0123456789abcdef0123",
+	}}
+	got, diags := readMachineDataSource(t, stub, machineDataSourceModel{
+		ID: types.StringValue("mch_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("machine data source read: %s", diags)
+	}
+	if got.PointID.ValueString() != "pnt_0123456789abcdef0123" {
+		t.Fatalf("point_id = %q, want pnt_0123456789abcdef0123", got.PointID.ValueString())
+	}
+}
+
+// The host data source reads proxy_protocol back, and a detached host's port
+// is null (the API reports 0), matching the detached machine_id.
+func TestHostDataSourceDetachedPortNullAndProxyProtocol(t *testing.T) {
+	stub := &hostPortStub{host: &client.Host{
+		ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com",
+		Mode: "pass", ProxyProtocol: true,
+	}}
+	got, diags := readHostDataSource(t, stub, hostDataSourceModel{
+		ID: types.StringValue("hst_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("host data source read: %s", diags)
+	}
+	if !got.Port.IsNull() {
+		t.Fatalf("detached host port = %d, want null", got.Port.ValueInt64())
+	}
+	if !got.ProxyProtocol.ValueBool() {
+		t.Fatalf("proxy_protocol = %v, want true", got.ProxyProtocol)
+	}
+}
+
+// A pointed host reads its port and proxy_protocol from the API.
+func TestHostDataSourceReadsPortAndProxyProtocol(t *testing.T) {
+	stub := &hostPortStub{host: &client.Host{
+		ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com",
+		Mode: "http", MachineID: "mch_0123456789abcdef0123", Port: 8080,
+		ProxyProtocol: true, Ready: true,
+	}}
+	got, diags := readHostDataSource(t, stub, hostDataSourceModel{
+		ID: types.StringValue("hst_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("host data source read: %s", diags)
+	}
+	if got.Port.ValueInt64() != 8080 || !got.ProxyProtocol.ValueBool() {
+		t.Fatalf("host read port/proxy_protocol = %d/%v, want 8080/true", got.Port.ValueInt64(), got.ProxyProtocol.ValueBool())
+	}
+}
+
+// diskStub answers GetDisk, the one read the disk data source makes.
+type diskStub struct {
+	client.Client
+	disk *client.Disk
+}
+
+func (s *diskStub) GetDisk(context.Context, string) (*client.Disk, error) {
+	return s.disk, nil
+}
+
+// pointStub answers GetPoint, the one read the point data source makes.
+type pointStub struct {
+	client.Client
+	point *client.Point
+}
+
+func (s *pointStub) GetPoint(context.Context, string) (*client.Point, error) {
+	return s.point, nil
+}
+
+func readDiskDataSource(t *testing.T, c client.Client, cfg diskDataSourceModel) (diskDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	d := &diskDataSource{}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("disk data source schema: %s", resp.Diagnostics)
+	}
+	sch := resp.Schema
+	configureDataSource(t, d, c)
+	raw := objectWithDataSource(t, sch, cfg)
+	config := tfsdk.Config{Schema: sch, Raw: raw}
+	out := &datasource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: raw}}
+	d.Read(ctx, datasource.ReadRequest{Config: config}, out)
+	var got diskDataSourceModel
+	if !out.Diagnostics.HasError() {
+		if diags := out.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("disk state: %v", diags)
+		}
+	}
+	return got, out.Diagnostics
+}
+
+func readPointDataSource(t *testing.T, c client.Client, cfg pointDataSourceModel) (pointDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	d := &pointDataSource{}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("point data source schema: %s", resp.Diagnostics)
+	}
+	sch := resp.Schema
+	configureDataSource(t, d, c)
+	raw := objectWithDataSource(t, sch, cfg)
+	config := tfsdk.Config{Schema: sch, Raw: raw}
+	out := &datasource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: raw}}
+	d.Read(ctx, datasource.ReadRequest{Config: config}, out)
+	var got pointDataSourceModel
+	if !out.Diagnostics.HasError() {
+		if diags := out.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("point state: %v", diags)
+		}
+	}
+	return got, out.Diagnostics
+}
+
+// A doubtful disk or point (the API's rules-5 mark, put to no new use by
+// rules 13) reads through the data sources; a healthy one reads null.
+func TestDiskAndPointDataSourcesReadDoubtful(t *testing.T) {
+	stubDisk := &diskStub{disk: &client.Disk{
+		ID: "dsk_0123456789abcdef0123", Name: "suspect", Ready: true,
+		Doubtful: "a layer it shares names a place in the pool that another layer holds",
+	}}
+	gotDisk, diags := readDiskDataSource(t, stubDisk, diskDataSourceModel{
+		ID: types.StringValue("dsk_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("disk data source read: %s", diags)
+	}
+	if gotDisk.Doubtful.ValueString() == "" {
+		t.Fatalf("doubtful disk doubtful = %v, want the API's reason", gotDisk.Doubtful)
+	}
+	healthyDisk := &diskStub{disk: &client.Disk{
+		ID: "dsk_0123456789abcdef0123", Name: "fine", Ready: true,
+	}}
+	gotDisk, diags = readDiskDataSource(t, healthyDisk, diskDataSourceModel{
+		ID: types.StringValue("dsk_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("healthy disk data source read: %s", diags)
+	}
+	if !gotDisk.Doubtful.IsNull() {
+		t.Fatalf("healthy disk doubtful = %q, want null", gotDisk.Doubtful.ValueString())
+	}
+
+	stubPoint := &pointStub{point: &client.Point{
+		ID: "pnt_0123456789abcdef0123", Name: "suspect", Ready: true,
+		Doubtful: "a layer it shares names a place in the pool that another layer holds",
+	}}
+	gotPoint, diags := readPointDataSource(t, stubPoint, pointDataSourceModel{
+		ID: types.StringValue("pnt_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("point data source read: %s", diags)
+	}
+	if gotPoint.Doubtful.ValueString() == "" {
+		t.Fatalf("doubtful point doubtful = %v, want the API's reason", gotPoint.Doubtful)
+	}
+	healthyPoint := &pointStub{point: &client.Point{
+		ID: "pnt_0123456789abcdef0123", Name: "fine", Ready: true,
+	}}
+	gotPoint, diags = readPointDataSource(t, healthyPoint, pointDataSourceModel{
+		ID: types.StringValue("pnt_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("healthy point data source read: %s", diags)
+	}
+	if !gotPoint.Doubtful.IsNull() {
+		t.Fatalf("healthy point doubtful = %q, want null", gotPoint.Doubtful.ValueString())
 	}
 }
 

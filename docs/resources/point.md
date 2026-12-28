@@ -39,6 +39,7 @@ resource "virtax_point" "snap" {
 - `id` (String) Point ID, e.g. `pnt_…`.
 - `boot_disk` (String) The point's own (frozen) boot disk. Copy it (`copy_of`) for a fork's boot disk: from 0.1.22 a fork refuses a boot disk that does not descend from the point's disk.
 - `ready` (Boolean) Whether the point is ready.
+- `doubtful` (String) Why what the point holds cannot be vouched for (virtax rules 5), null while it can. From rules 13 a doubtful point is put to no new use: forking a machine from it is refused by the cluster.
 
 ## Import
 

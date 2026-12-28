@@ -20,6 +20,7 @@ type pointModel struct {
 	MachineID types.String `tfsdk:"machine_id"`
 	BootDisk  types.String `tfsdk:"boot_disk"`
 	Ready     types.Bool   `tfsdk:"ready"`
+	Doubtful  types.String `tfsdk:"doubtful"`
 	Pinned    types.Bool   `tfsdk:"pinned"`
 	describedModel
 }
@@ -44,6 +45,13 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Description: "Machine to capture. It must be running, paused or hibernated.",
 			},
 			"ready": schema.BoolAttribute{Computed: true},
+			"doubtful": schema.StringAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Description: "Why what the point holds cannot be vouched for (virtax rules 5), null while it can. " +
+					"From rules 13 a doubtful point is put to no new use: forking a machine from it is refused " +
+					"by the cluster.",
+			},
 			"boot_disk": schema.StringAttribute{
 				Computed: true,
 				Description: "The point's own (frozen) boot disk, the disk the machine was captured " +
@@ -75,6 +83,7 @@ func pointState(ctx context.Context, p *client.Point, prior *pointModel) pointMo
 	m := pointModel{
 		ID:       types.StringValue(p.ID),
 		Ready:    types.BoolValue(p.Ready),
+		Doubtful: optionalString(p.Doubtful),
 		Pinned:   types.BoolValue(p.Pinned),
 		BootDisk: optionalString(p.Disks["boot"]),
 		describedModel: describedModel{

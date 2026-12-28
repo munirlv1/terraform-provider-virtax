@@ -151,6 +151,7 @@ type diskModel struct {
 	Pinned       types.Bool   `tfsdk:"pinned"`
 	Lost         types.Bool   `tfsdk:"lost"`
 	LostWorker   types.String `tfsdk:"lost_worker"`
+	Doubtful     types.String `tfsdk:"doubtful"`
 	describedModel
 }
 
@@ -226,6 +227,13 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Description: "Name of the worker whose local store lost the disk's newest writes, null " +
 					"when the disk is not lost.",
+			},
+			"doubtful": schema.StringAttribute{
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Description: "Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. " +
+					"From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in " +
+					"and capturing a machine that has it are refused by the cluster.",
 			},
 		}),
 	}
@@ -316,6 +324,7 @@ func diskState(ctx context.Context, d *client.Disk, prior *diskModel) diskModel 
 		Pinned:       types.BoolValue(d.Pinned),
 		Lost:         types.BoolValue(d.Lost != ""),
 		LostWorker:   optionalString(d.Lost),
+		Doubtful:     optionalString(d.Doubtful),
 		describedModel: describedModel{
 			Name:   types.StringValue(d.Name),
 			Labels: labelsValue(ctx, d.Labels),

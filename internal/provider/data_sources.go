@@ -133,10 +133,12 @@ func (d *machineDataSource) Read(ctx context.Context, req datasource.ReadRequest
 		return
 	}
 	out := machineDataSourceModel{
-		ID:          types.StringValue(m.ID),
-		LookupName:  types.StringValue(m.Name),
-		DiskID:      optionalString(m.BootDiskID),
-		PointID:     optionalString(m.FromPoint),
+		ID:         types.StringValue(m.ID),
+		LookupName: types.StringValue(m.Name),
+		DiskID:     optionalString(m.BootDiskID),
+		// originOf, not FromPoint raw: a hibernated machine's from names its
+		// memory snapshot, not a fork origin, and must not read as point_id.
+		PointID:     optionalString(originOf(m)),
 		Kind:        types.StringValue(m.Kind),
 		CPUs:        types.Int64Value(int64(m.CPUs)),
 		MemoryBytes: types.Int64Value(int64(m.MemoryBytes)),
@@ -214,6 +216,7 @@ type diskDataSourceModel struct {
 	Architecture types.String `tfsdk:"architecture"`
 	Lost         types.Bool   `tfsdk:"lost"`
 	LostWorker   types.String `tfsdk:"lost_worker"`
+	Doubtful     types.String `tfsdk:"doubtful"`
 	Labels       types.Map    `tfsdk:"labels"`
 	Tags         types.List   `tfsdk:"tags"`
 }
@@ -241,6 +244,12 @@ func (d *diskDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			"lost_worker": schema.StringAttribute{
 				Computed:    true,
 				Description: "Name of the worker whose local store lost the disk's newest writes, null when the disk is not lost.",
+			},
+			"doubtful": schema.StringAttribute{
+				Computed: true,
+				Description: "Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. " +
+					"From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in " +
+					"and capturing a machine that has it are refused by the cluster.",
 			},
 			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
 			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
@@ -272,6 +281,7 @@ func (d *diskDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		Architecture: optionalString(disk.Architecture),
 		Lost:         types.BoolValue(disk.Lost != ""),
 		LostWorker:   optionalString(disk.Lost),
+		Doubtful:     optionalString(disk.Doubtful),
 		Labels:       labelsValue(ctx, disk.Labels),
 		Tags:         listValue(disk.Tags),
 	})...)
@@ -285,6 +295,7 @@ type pointDataSourceModel struct {
 	MachineID  types.String `tfsdk:"machine_id"`
 	BootDisk   types.String `tfsdk:"boot_disk"`
 	Ready      types.Bool   `tfsdk:"ready"`
+	Doubtful   types.String `tfsdk:"doubtful"`
 	Labels     types.Map    `tfsdk:"labels"`
 	Tags       types.List   `tfsdk:"tags"`
 }
@@ -306,7 +317,13 @@ func (d *pointDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 				Description: "The point's own (frozen) boot disk. Copy it (virtax_disk with copy_of) " +
 					"for a fork's boot disk: from 0.1.22 a fork only takes a block that descends " +
 					"from the point's disk of the same name."},
-			"ready":  schema.BoolAttribute{Computed: true},
+			"ready": schema.BoolAttribute{Computed: true},
+			"doubtful": schema.StringAttribute{
+				Computed: true,
+				Description: "Why what the point holds cannot be vouched for (virtax rules 5), null while it can. " +
+					"From rules 13 a doubtful point is put to no new use: forking a machine from it is refused " +
+					"by the cluster.",
+			},
 			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
 			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
 		},
@@ -335,6 +352,7 @@ func (d *pointDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		MachineID:  optionalString(p.Of),
 		BootDisk:   optionalString(p.Disks["boot"]),
 		Ready:      types.BoolValue(p.Ready),
+		Doubtful:   optionalString(p.Doubtful),
 		Labels:     labelsValue(ctx, p.Labels),
 		Tags:       listValue(p.Tags),
 	})...)
@@ -343,17 +361,18 @@ func (d *pointDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 type hostDataSource struct{ baseDataSource }
 
 type hostDataSourceModel struct {
-	ID         types.String `tfsdk:"id"`
-	LookupName types.String `tfsdk:"name"`
-	Hostname   types.String `tfsdk:"hostname"`
-	Mode       types.String `tfsdk:"mode"`
-	MachineID  types.String `tfsdk:"machine_id"`
-	Port       types.Int64  `tfsdk:"port"`
-	Ready      types.Bool   `tfsdk:"ready"`
-	Resolves   types.Bool   `tfsdk:"resolves"`
-	Wakes      types.Bool   `tfsdk:"wakes"`
-	Labels     types.Map    `tfsdk:"labels"`
-	Tags       types.List   `tfsdk:"tags"`
+	ID            types.String `tfsdk:"id"`
+	LookupName    types.String `tfsdk:"name"`
+	Hostname      types.String `tfsdk:"hostname"`
+	Mode          types.String `tfsdk:"mode"`
+	MachineID     types.String `tfsdk:"machine_id"`
+	Port          types.Int64  `tfsdk:"port"`
+	Ready         types.Bool   `tfsdk:"ready"`
+	Resolves      types.Bool   `tfsdk:"resolves"`
+	Wakes         types.Bool   `tfsdk:"wakes"`
+	ProxyProtocol types.Bool   `tfsdk:"proxy_protocol"`
+	Labels        types.Map    `tfsdk:"labels"`
+	Tags          types.List   `tfsdk:"tags"`
 }
 
 func NewHostDataSource() datasource.DataSource { return &hostDataSource{} }
@@ -370,16 +389,20 @@ func (d *hostDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			"name":       schema.StringAttribute{Optional: true, Computed: true, Description: "Host name to match. Give this or id."},
 			"hostname":   schema.StringAttribute{Computed: true},
 			"mode":       schema.StringAttribute{Computed: true},
-			"machine_id": schema.StringAttribute{Computed: true},
-			"port":       schema.Int64Attribute{Computed: true},
+			"machine_id": schema.StringAttribute{Computed: true, Description: "Machine connections go to, null while the host is detached."},
+			"port":       schema.Int64Attribute{Computed: true, Description: "Port on the machine, null while the host is detached."},
 			"ready": schema.BoolAttribute{
 				Computed:    true,
 				Description: "Whether the host is ready: the name resolves and, for mode tls, a certificate is issued.",
 			},
 			"resolves": schema.BoolAttribute{Computed: true},
 			"wakes":    schema.BoolAttribute{Computed: true},
-			"labels":   schema.MapAttribute{Computed: true, ElementType: types.StringType},
-			"tags":     schema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"proxy_protocol": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether connections are sent to the machine with a PROXY protocol header.",
+			},
+			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},
 		},
 	}
 }
@@ -400,19 +423,23 @@ func (d *hostDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		resp.Diagnostics.AddError("Read host failed", err.Error())
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, hostDataSourceModel{
+	out := hostDataSourceModel{
 		ID:         types.StringValue(h.ID),
 		LookupName: types.StringValue(h.Name),
 		Hostname:   types.StringValue(h.Hostname),
 		Mode:       types.StringValue(h.Mode),
 		MachineID:  optionalString(h.MachineID),
-		Port:       types.Int64Value(int64(h.Port)),
-		Ready:      types.BoolValue(h.Ready),
-		Resolves:   types.BoolValue(h.Resolves),
-		Wakes:      types.BoolValue(h.Wakes),
-		Labels:     labelsValue(ctx, h.Labels),
-		Tags:       listValue(h.Tags),
-	})...)
+		// A detached host reports port 0 from the API; null matches the
+		// detached machine_id and is not a real port.
+		Port:          optionalInt64(h.Port),
+		Ready:         types.BoolValue(h.Ready),
+		Resolves:      types.BoolValue(h.Resolves),
+		Wakes:         types.BoolValue(h.Wakes),
+		ProxyProtocol: types.BoolValue(h.ProxyProtocol),
+		Labels:        labelsValue(ctx, h.Labels),
+		Tags:          listValue(h.Tags),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 }
 
 type publicPortDataSource struct{ baseDataSource }

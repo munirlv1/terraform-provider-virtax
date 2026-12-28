@@ -205,15 +205,21 @@ The hackathon included verification work, with the following scope and limits:
   cluster: a disk whose worker store was removed read back `lost = true`
   with its `lost_worker`, booting from it was refused, it could be removed
   while lost, and restoring the store found it again with its data intact.
+  (Virtax 0.1.25 at rules 13 adds that a disk or point in doubt — the API's
+  `doubtful` mark, in the API since rules 5 — is put to no new use. The
+  provider exposes the mark read-only as `doubtful` on the disk and point
+  resources and data sources, so a plan can see why a use was refused.)
 - Earlier releases were author-reported green against single-node virtax
   0.1.21–0.1.23 clusters during development; the tree of 2026-12-28 was
   author-reported green on the full live acceptance suite against virtax
   0.1.23 (all 26 scenarios, `ACCEPTANCE-OK`), including the create-time
   EFI/fork validation and script corrections; no logs or other artifacts
-  are retained. The current tree was author-reported green on the full
-  live acceptance suite against virtax 0.1.24 on 2026-12-28 (all 26
-  scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 12
-  unchanged); no logs or other artifacts are retained. Virtax 0.1.22+
+  are retained. It passed unchanged against virtax 0.1.24 the same day
+  (all 26 scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 12
+  unchanged). The current tree was author-reported green on the full
+  live acceptance suite against virtax 0.1.25 on 2026-12-28 (all 26
+  scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 13
+  active); no logs or other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 

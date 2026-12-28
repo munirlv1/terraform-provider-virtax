@@ -14,7 +14,7 @@ where the captured machine left off, memory included. This guide describes
 the behaviour you need to plan around. Its original verification against the
 provider and virtax 0.1.23 in December 2026 was author-reported; no logs or
 other artifacts are retained. The current tree was author-reported green
-on the full live acceptance suite against virtax 0.1.24 on 2026-12-28
+on the full live acceptance suite against virtax 0.1.25 on 2026-12-28
 (all 26 scenarios, `ACCEPTANCE-OK`), including the fork-import adoption
 described below.
 

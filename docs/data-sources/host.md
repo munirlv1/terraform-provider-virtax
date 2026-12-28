@@ -37,9 +37,10 @@ output "app_ready" {
 - `hostname` (String) DNS name the cluster serves.
 - `mode` (String) `http`, `tls`, or `pass`.
 - `machine_id` (String) Machine connections go to, null while the host is detached.
-- `port` (Number) Port on the machine.
+- `port` (Number) Port on the machine, null while the host is detached.
 - `ready` (Boolean) Whether the host is ready: the name resolves and, for `mode = "tls"`, a certificate is issued.
 - `resolves` (Boolean) Whether the hostname currently resolves to the cluster.
 - `wakes` (Boolean) Whether a connection to the host wakes a hibernated machine.
+- `proxy_protocol` (Boolean) Whether connections are sent to the machine with a PROXY protocol header.
 - `labels` (Map of String) Labels.
 - `tags` (List of String) Tags.

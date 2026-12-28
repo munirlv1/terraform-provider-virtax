@@ -13,7 +13,8 @@ func toPoint(p *machinepb.Point) *Point {
 	out := &Point{
 		ID: p.GetId(), Of: p.GetOf(), Name: p.GetName(), Labels: p.GetLabels(),
 		Tags: p.GetTags(), Ready: p.GetReady(), Failed: p.GetFailed(),
-		Inside: insideFromProto(p.GetInside()),
+		Doubtful: p.GetDoubtful(),
+		Inside:   insideFromProto(p.GetInside()),
 	}
 	if shape := p.GetShape(); shape != nil {
 		out.Kind = "oci"

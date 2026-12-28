@@ -35,5 +35,6 @@ output "boot_size" {
 - `architecture` (String) Disk architecture reported by the cluster.
 - `lost` (Boolean) True when the worker that had the disk's newest writes lost its local store (virtax rules 12). The disk can only be removed while it is lost.
 - `lost_worker` (String) Name of the worker whose local store lost the disk's newest writes, null (unset) when the disk is healthy (`lost = false`).
+- `doubtful` (String) Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in and capturing a machine that has it are refused by the cluster.
 - `labels` (Map of String) Labels.
 - `tags` (List of String) Tags.

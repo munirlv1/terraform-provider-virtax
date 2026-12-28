@@ -5,6 +5,32 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.13] - 2026-12-28
+
+### Fixed
+
+- **Verification note: the tree passes the full acceptance suite against
+  virtax 0.1.25.** The suite ran green on the first pass (all 26 scenarios,
+  `ACCEPTANCE-OK`) against a single-node cluster upgraded in place from
+  0.1.24 to 0.1.25 with the official `virtax-install up`, rules raised to
+  13 and active, the new 0.1.25 host module built by DKMS and loaded, and
+  the new guest init in place. What 0.1.25 changes at rules 13 — a disk or
+  point in doubt is put to no new use (`DiskInDoubt` refusals), a capture
+  asked of a run that ended unseen fails, placement counts the memory under
+  a machine — is cluster behaviour the provider neither removes nor re-uses.
+- **`doubtful` exposed on disks and points** (resource and data source): the
+  API's rules-5 mark of why what the disk or point holds cannot be vouched
+  for, null while it can. Rules 13 put a doubtful disk or point to no new
+  use, so the mark is now actionable — the same trigger that exposed `lost`
+  when 0.1.23's rules made it actionable.
+- **`virtax_machine` data source no longer reads a hibernated machine's
+  memory-snapshot provenance as `point_id`**: the cluster sets `from` to
+  `<machine-id>.<snapshot>` while hibernated; the resource filtered that
+  with `originOf`, the data source now does too.
+- **`virtax_host` data source reads `proxy_protocol`**, and reports `port`
+  as null while the host is detached (the API reports 0 there; the sibling
+  `machine_id` already reads null).
+
 ## [0.3.12] - 2026-12-28
 
 ### Added
