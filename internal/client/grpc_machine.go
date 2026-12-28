@@ -3,8 +3,12 @@ package client
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	clusterpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/clusterpb"
 	clusterctlpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/clusterpb"
@@ -49,14 +53,16 @@ func toMachine(p *clusterpb.Placed) *Machine {
 					m.BootDiskID = block.GetDisk()
 				}
 			}
+		}
+		// Network, egress and address all come from the same device: the
+		// first net device. Taking the address from a different device than
+		// the network would pair a network with another device's IP.
+		for _, dev := range shape.GetDevices() {
 			if net := dev.GetNet(); net != nil {
-				if m.NetworkID == "" {
-					m.NetworkID = net.GetNetwork()
-					m.Egress = egressFromProto(net.GetEgress())
-				}
-				if m.NetAddress == "" && net.GetAddress() != "" {
-					m.NetAddress = net.GetAddress()
-				}
+				m.NetworkID = net.GetNetwork()
+				m.Egress = egressFromProto(net.GetEgress())
+				m.NetAddress = net.GetAddress()
+				break
 			}
 		}
 	}
@@ -199,9 +205,20 @@ func sizeWithMost(spec MachineSpec) *machinepb.Size {
 }
 
 func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRunning bool) (*Machine, error) {
+	if spec.MaxCPUs != 0 && spec.MaxCPUs < spec.CPUs {
+		return nil, fmt.Errorf("create machine: max_cpus is smaller than cpus")
+	}
+	if spec.MaxMemory != 0 && spec.MaxMemory < spec.MemoryBytes {
+		return nil, fmt.Errorf("create machine: max_memory_bytes is smaller than memory_bytes")
+	}
 	start := &machinepb.Start{}
 	switch {
 	case spec.Start.PointID != "":
+		// FromPoint inherits the point's size and has no size field. Refuse
+		// ceilings rather than silently recording maxima that were not sent.
+		if spec.MaxCPUs != 0 || spec.MaxMemory != 0 {
+			return nil, fmt.Errorf("create machine: max_cpus and max_memory_bytes are not supported for a point fork")
+		}
 		start.From = &machinepb.Start_Point{Point: &machinepb.FromPoint{
 			Point: spec.Start.PointID, Disk: spec.Start.DiskID,
 		}}
@@ -219,7 +236,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		if len(spec.Command) > 0 || len(spec.Args) > 0 {
 			inside.Run = &machinepb.Run{Command: spec.Command, Args: spec.Args}
 		}
-		if len(spec.Env) > 0 {
+		if spec.Environment != nil {
+			// The full environment (literal and secret variables, store-wide
+			// variables, secret files) goes in the direct OCI create request.
+			inside.Environment = spec.Environment.toProto()
+		} else if len(spec.Env) > 0 {
 			env := make(map[string]*machinepb.EnvValue, len(spec.Env))
 			for k, v := range spec.Env {
 				env[k] = &machinepb.EnvValue{EnvValue: &machinepb.EnvValue_Value{Value: v}}
@@ -239,73 +260,166 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		req.On = &spec.On
 	}
 	if spec.NetworkID != "" {
-		egress := egressToProto(spec.Egress)
-		if egress == nil {
-			egress = &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: true}}
-		}
 		req.Devices = []*machinepb.Device{{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
 			Name:    "net0",
 			Network: spec.NetworkID,
-			Egress:  egress,
+			Egress:  egressToProto(spec.Egress),
 		}}}}
 	}
-	placed, err := c.machines.Create(ctx, req)
+	if !waitRunning {
+		placed, err := c.machines.Create(ctx, req)
+		if err != nil {
+			return nil, wrap("create machine", err)
+		}
+		return toMachine(placed), nil
+	}
+	// One timeout covers follower startup, Create and the wait, so a stalled
+	// stream header or Create answer cannot outlive the configured wait.
+	opCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
+	defer cancel()
+	// The ID is unknown until Create answers, so follow every machine until
+	// then and select the created one in the wait. The stream must have
+	// started before Create, or its call-off could precede the subscription.
+	follower, err := c.openMachineEvents(opCtx, "")
+	if err == nil {
+		defer follower.close()
+	} else {
+		// Event delivery is an optimization; polling remains available when the
+		// event service cannot start.
+		follower = nil
+	}
+	placed, err := c.machines.Create(opCtx, req)
 	if err != nil {
 		return nil, wrap("create machine", err)
 	}
 	m := toMachine(placed)
-	if !waitRunning {
-		return m, nil
+	asked := clusterpb.Doing_DOING_START
+	// Keep the created machine when the wait fails, so the provider can
+	// still record its ID in state and destroy can clean it up.
+	waited, err := c.waitFollowedPhase(opCtx, ctx, follower, m.ID, "running", &asked, nil)
+	if waited != nil {
+		m = waited
 	}
-	return c.waitPhase(ctx, m.ID, "running")
+	return m, err
 }
 
-// waitPhase waits until the machine reaches the phase, the wait is called
-// off, or the timeout passes. It follows the cluster's event stream (which
-// replays kept events for the machine, so a transition between the first Get
-// and the stream opening is not missed), and keeps a periodic Get as a
-// fallback in case the stream is unavailable or ends early.
+// waitPhase waits for a phase without asking for an operation of its own.
 func (c *grpcClient) waitPhase(ctx context.Context, id, phase string) (*Machine, error) {
-	deadline := time.Now().Add(c.waitTimeout)
-	m, err := c.GetMachine(ctx, id)
+	opCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
+	defer cancel()
+	follower, err := c.openMachineEvents(opCtx, id)
+	if err == nil {
+		defer follower.close()
+	} else {
+		follower = nil
+	}
+	return c.waitFollowedPhase(opCtx, ctx, follower, id, phase, nil, nil)
+}
+
+// waitFollowedPhase waits on an event stream that started before the initial
+// Get or operation. asked is the operation whose call-off ends this wait; nil
+// leaves a phase-only wait to its events, since it has no operation to match.
+// baseline is the pre-mutation call-off record for operations, such as Wake,
+// whose accepted RPC does not clear an earlier record. parent distinguishes
+// caller cancellation/deadlines from expiration of this operation's own timeout.
+func (c *grpcClient) waitFollowedPhase(ctx, parent context.Context, follower *machineEventFollower, id, phase string, asked *clusterpb.Doing, baseline *clusterpb.LastCalledOff) (*Machine, error) {
+	waitError := func(cur *Machine) error {
+		if err := parent.Err(); err != nil {
+			return err
+		}
+		err := ctx.Err()
+		if err == nil {
+			return nil
+		}
+		if cur == nil {
+			return fmt.Errorf("machine %s wait after %s: %w", id, c.waitTimeout, err)
+		}
+		return fmt.Errorf("machine %s still %s (wanted %s, waiting: %s) after %s: %w",
+			id, cur.Phase, cur.WantedPhase, cur.Waiting, c.waitTimeout, err)
+	}
+	get := func() (*clusterpb.Placed, error) {
+		placed, err := retried(c.machines.Get)(ctx, &machinectlpb.GetRequest{Machine: id})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, waitError(nil)
+			}
+			return nil, wrap("get machine", err)
+		}
+		return placed, nil
+	}
+	placed, err := get()
 	if err != nil {
 		return nil, err
 	}
-	if m.Phase == phase {
-		return m, nil
-	}
-
-	events := c.followMachineEvents(ctx, id)
-	poll := time.NewTicker(5 * time.Second)
-	defer poll.Stop()
-
-	check := func() (*Machine, bool, error) {
-		cur, err := c.GetMachine(ctx, id)
-		if err != nil {
-			return nil, false, err
-		}
+	m := toMachine(placed)
+	judge := func(placed *clusterpb.Placed) (*Machine, bool, error) {
+		cur := toMachine(placed)
+		// A reached phase wins over a call-off event that raced its read.
 		if cur.Phase == phase {
 			return cur, true, nil
 		}
-		if time.Now().After(deadline) {
-			return cur, false, fmt.Errorf("machine %s still %s (wanted %s, waiting: %s) after %s",
-				id, cur.Phase, cur.WantedPhase, cur.Waiting, c.waitTimeout)
+		if calledOff := placed.GetCalledOff(); asked != nil && calledOff != nil && calledOff.GetDoing() == *asked && !proto.Equal(calledOff, baseline) {
+			return cur, false, fmt.Errorf("machine %s wait called off during %s: %s", id, calledOff.GetDoing(), calledOff.GetWhy())
 		}
 		return cur, false, nil
 	}
+	check := func() (*Machine, bool, error) {
+		placed, err := get()
+		if err != nil {
+			return m, false, err
+		}
+		cur, done, err := judge(placed)
+		if err != nil || done {
+			return cur, done, err
+		}
+		if err := waitError(cur); err != nil {
+			return cur, false, err
+		}
+		return cur, false, nil
+	}
+	cur, done, err := judge(placed)
+	m = cur
+	if err != nil || done {
+		return m, err
+	}
 
+	var events <-chan eventResult
+	if follower != nil {
+		events = follower.events
+	}
+	interval := c.pollInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	poll := time.NewTicker(interval)
+	defer poll.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return m, ctx.Err()
+			return m, waitError(m)
 		case ev, ok := <-events:
 			if !ok {
-				// Stream ended: stop selecting on it and fall back to polling.
 				events = nil
 				continue
 			}
 			if ev.err != nil {
 				events = nil
+				continue
+			}
+			if calledOff := ev.event.GetMachineCalledOff(); calledOff != nil && calledOff.GetMachine() == id {
+				// The event can race the phase transition it reports. Never fail
+				// a wait whose target phase has already been reached.
+				cur, done, err := check()
+				if err != nil {
+					return cur, err
+				}
+				if done {
+					return cur, nil
+				}
+				m = cur
+				if asked == nil || clusterpb.Doing(calledOff.GetDoing()) == *asked {
+					return cur, fmt.Errorf("machine %s wait called off during %s: %s", id, calledOff.GetDoing(), calledOff.GetWhy())
+				}
 				continue
 			}
 			if !machineEventRelevant(ev.event, id) {
@@ -337,66 +451,165 @@ type eventResult struct {
 	err   error
 }
 
-// followMachineEvents opens the Cluster/Events stream for one machine from
-// the kept history and delivers events on a channel. A stream that ends before
-// the context does (an ingress dropping it) is re-opened from the last kept
-// event, so a blip does not hand the wait back to poll-only; the channel
-// closes when the context is cancelled, or a re-open fails, and the caller
-// then falls back to polling.
-func (c *grpcClient) followMachineEvents(ctx context.Context, id string) <-chan eventResult {
-	out := make(chan eventResult, 16)
+type machineEventFollower struct {
+	events <-chan eventResult
+	close  func()
+}
+
+// machineEventStartTimeout bounds how long opening the event stream may take
+// before the follow reports a start failure and the wait falls back to
+// polling. eventReopenDelay is the first wait between stream reopens after a
+// transient drop; each further drop doubles it, with jitter, up to the cap.
+const (
+	machineEventStartTimeout = 10 * time.Second
+	eventReopenDelay         = 100 * time.Millisecond
+	eventReopenMax           = 5 * time.Second
+)
+
+// eventReopenBackoff waits before reopening the event stream, doubling from
+// eventReopenDelay up to eventReopenMax with jitter spread across the whole
+// interval, so many followers do not retry in lockstep after a server blip.
+// It returns early when ctx ends.
+func eventReopenBackoff(ctx context.Context, delay time.Duration) time.Duration {
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay + time.Duration(rand.Int64N(int64(delay)))):
+	}
+	return min(2*delay, eventReopenMax)
+}
+
+// openMachineEvents starts the stream and waits for its initial metadata,
+// when control has fixed its starting position, before returning. An empty id
+// follows every machine until a create supplies its ID.
+func (c *grpcClient) openMachineEvents(ctx context.Context, id string) (*machineEventFollower, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
+	startCtx, stopStart := context.WithTimeout(streamCtx, machineEventStartTimeout)
+	defer stopStart()
+	follower := &machineEventFollower{close: cancel}
+	out := make(chan eventResult, 16)
+	follower.events = out
+	started := make(chan error, 1)
 	go func() {
 		defer cancel()
 		defer close(out)
-		var after uint64
-		follow := true
-		stream, err := c.cluster.Events(streamCtx, &clusterctlpb.EventsRequest{After: &after, Follow: &follow, Machine: &id})
-		for {
-			if err != nil {
+		c.followMachineEvents(streamCtx, id, out, started)
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		return follower, nil
+	case <-startCtx.Done():
+		cancel()
+		return nil, startCtx.Err()
+	}
+}
+
+// followMachineEvents delivers new events. Reconnecting one position back is
+// necessary because several events can share Event.at; replayed events at that
+// position are deduplicated by their contents, excluding their node-local time.
+func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out chan<- eventResult, started chan<- error) {
+	var last uint64
+	var haveLast bool
+	var given []*clusterctlpb.Event
+	var again []*clusterctlpb.Event
+	follow := true
+	open := func() (grpc.ServerStreamingClient[clusterctlpb.Event], error) {
+		req := &clusterctlpb.EventsRequest{Follow: &follow}
+		if id != "" {
+			req.Machine = &id
+		}
+		if haveLast {
+			after := uint64(0)
+			if last > 0 {
+				after = last - 1
+			}
+			req.After = &after
+			again = append(again[:0], given...)
+		}
+		return c.cluster.Events(ctx, req)
+	}
+	fresh := func(ev *clusterctlpb.Event) bool {
+		said := proto.Clone(ev).(*clusterctlpb.Event)
+		said.Time = nil
+		at := ev.GetAt()
+		if haveLast && at < last {
+			return false
+		}
+		if haveLast && at == last {
+			for i, previous := range again {
+				if proto.Equal(previous, said) {
+					again = append(again[:i], again[i+1:]...)
+					return false
+				}
+			}
+			given = append(given, said)
+			return true
+		}
+		last, haveLast = at, true
+		given = []*clusterctlpb.Event{said}
+		again = nil
+		return true
+	}
+
+	stream, err := open()
+	if err == nil {
+		_, err = stream.Header()
+	}
+	select {
+	case started <- err:
+	case <-ctx.Done():
+		return
+	}
+	if err != nil {
+		select {
+		case out <- eventResult{err: err}:
+		case <-ctx.Done():
+		}
+		return
+	}
+	for {
+		ev, err := stream.Recv()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			// Before the first event there is no replay cursor. Reopening with
+			// After omitted would start at "now" and skip the disconnect gap.
+			if !transient(err) || !haveLast {
 				select {
 				case out <- eventResult{err: err}:
-				case <-streamCtx.Done():
+				case <-ctx.Done():
 				}
 				return
 			}
-			ev, err := stream.Recv()
-			if err != nil {
-				if streamCtx.Err() != nil || !transient(err) {
-					select {
-					case out <- eventResult{err: err}:
-					case <-streamCtx.Done():
-					}
+			reopen := eventReopenDelay
+			for {
+				reopen = eventReopenBackoff(ctx, reopen)
+				if ctx.Err() != nil {
 					return
 				}
-				select { // reopen after a transient drop, from the last event seen
-				case <-streamCtx.Done():
-					return
-				case <-time.After(100 * time.Millisecond):
+				stream, err = open()
+				if err == nil {
+					_, err = stream.Header()
 				}
-				stream, err = c.cluster.Events(streamCtx, &clusterctlpb.EventsRequest{After: &after, Follow: &follow, Machine: &id})
-				if err != nil {
-					// A reopen that fails ends the follow: hand the error
-					// back and let the caller fall back to polling. Checked
-					// here, not at the top of the loop, because that check
-					// reads the error from before the first Events call.
-					select {
-					case out <- eventResult{err: err}:
-					case <-streamCtx.Done():
-					}
-					return
+				if err == nil {
+					break
 				}
-				continue
 			}
-			after = ev.GetAt()
-			select {
-			case out <- eventResult{event: ev}:
-			case <-streamCtx.Done():
-				return
-			}
+			continue
 		}
-	}()
-	return out
+		if !fresh(ev) {
+			continue
+		}
+		select {
+		case out <- eventResult{event: ev}:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // machineEventRelevant reports whether an event can change a machine's phase
@@ -417,7 +630,7 @@ func machineEventRelevant(ev *clusterctlpb.Event, id string) bool {
 	case *clusterctlpb.Event_MachineMoved:
 		return e.MachineMoved.GetMachine() == id
 	case *clusterctlpb.Event_Changed:
-		return true
+		return e.Changed.GetOf() == clusterctlpb.Changed_OF_MACHINE && e.Changed.GetId() == id
 	default:
 		return false
 	}
@@ -457,34 +670,79 @@ func (c *grpcClient) WaitMachinePhase(ctx context.Context, id, phase string) (*M
 	return c.waitPhase(ctx, id, phase)
 }
 
-func (c *grpcClient) StartMachine(ctx context.Context, id string) (*Machine, error) {
-	if _, err := c.machines.Start(ctx, &machinectlpb.StartRequest{Machine: id}); err != nil {
-		return nil, wrap("start machine", err)
+// waitMachineMutation starts following before asking for the operation, so a
+// call-off immediately after the mutation cannot fall behind the subscription.
+func (c *grpcClient) waitMachineMutation(ctx context.Context, id, phase string, asked *clusterpb.Doing, baseline bool, mutate func(context.Context) error, verb string) (*Machine, error) {
+	// One timeout covers follower startup, the mutation and the wait.
+	opCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
+	defer cancel()
+	follower, err := c.openMachineEvents(opCtx, id)
+	if err == nil {
+		defer follower.close()
+	} else {
+		follower = nil
 	}
-	return c.waitPhase(ctx, id, "running")
+	var before *clusterpb.LastCalledOff
+	if baseline {
+		placed, err := retried(c.machines.Get)(opCtx, &machinectlpb.GetRequest{Machine: id})
+		if err != nil {
+			return nil, wrap("get machine before "+verb, err)
+		}
+		if calledOff := placed.GetCalledOff(); calledOff != nil {
+			before = proto.Clone(calledOff).(*clusterpb.LastCalledOff)
+		}
+	}
+	if err := mutate(opCtx); err != nil {
+		return nil, wrap(verb, err)
+	}
+	return c.waitFollowedPhase(opCtx, ctx, follower, id, phase, asked, before)
+}
+
+func (c *grpcClient) StartMachine(ctx context.Context, id string) (*Machine, error) {
+	asked := clusterpb.Doing_DOING_START
+	return c.waitMachineMutation(ctx, id, "running", &asked, false, func(ctx context.Context) error {
+		_, err := c.machines.Start(ctx, &machinectlpb.StartRequest{Machine: id})
+		return err
+	}, "start machine")
 }
 
 // StopMachine stops the machine and waits until it is stopped, so a change
 // after it (egress, the next start) applies to the machine in its new phase.
 func (c *grpcClient) StopMachine(ctx context.Context, id string, force bool) (*Machine, error) {
-	if _, err := c.machines.Stop(ctx, &machinectlpb.StopRequest{Machine: id, Force: &force}); err != nil {
-		return nil, wrap("stop machine", err)
-	}
-	return c.waitPhase(ctx, id, "stopped")
+	return c.waitMachineMutation(ctx, id, "stopped", nil, false, func(ctx context.Context) error {
+		_, err := c.machines.Stop(ctx, &machinectlpb.StopRequest{Machine: id, Force: &force})
+		return err
+	}, "stop machine")
+}
+
+func (c *grpcClient) PauseMachine(ctx context.Context, id string) (*Machine, error) {
+	return c.waitMachineMutation(ctx, id, "paused", nil, false, func(ctx context.Context) error {
+		_, err := c.machines.Pause(ctx, &machinectlpb.PauseRequest{Machine: id})
+		return err
+	}, "pause machine")
+}
+
+func (c *grpcClient) HibernateMachine(ctx context.Context, id string) (*Machine, error) {
+	asked := clusterpb.Doing_DOING_HIBERNATION
+	return c.waitMachineMutation(ctx, id, "hibernated", &asked, false, func(ctx context.Context) error {
+		_, err := c.machines.Hibernate(ctx, &machinectlpb.HibernateRequest{Machine: id})
+		return err
+	}, "hibernate machine")
 }
 
 func (c *grpcClient) ResumeMachine(ctx context.Context, id string) (*Machine, error) {
-	if _, err := c.machines.Resume(ctx, &machinectlpb.ResumeRequest{Machine: id}); err != nil {
-		return nil, wrap("resume machine", err)
-	}
-	return c.waitPhase(ctx, id, "running")
+	return c.waitMachineMutation(ctx, id, "running", nil, false, func(ctx context.Context) error {
+		_, err := c.machines.Resume(ctx, &machinectlpb.ResumeRequest{Machine: id})
+		return err
+	}, "resume machine")
 }
 
 func (c *grpcClient) WakeMachine(ctx context.Context, id string) (*Machine, error) {
-	if _, err := c.machines.Wake(ctx, &machinectlpb.WakeRequest{Machine: id}); err != nil {
-		return nil, wrap("wake machine", err)
-	}
-	return c.waitPhase(ctx, id, "running")
+	asked := clusterpb.Doing_DOING_START
+	return c.waitMachineMutation(ctx, id, "running", &asked, true, func(ctx context.Context) error {
+		_, err := c.machines.Wake(ctx, &machinectlpb.WakeRequest{Machine: id})
+		return err
+	}, "wake machine")
 }
 
 func (c *grpcClient) RemoveMachine(ctx context.Context, id string) error {

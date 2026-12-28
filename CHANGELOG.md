@@ -7,10 +7,124 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An in-place machine update passes the resolved-value gate with unknown
+  omitted `labels`/`tags`.** A create that omitted them leaves null in state;
+  `UseStateForUnknown` keeps only a non-null value, so Terraform planned both
+  unknown on every later update and the update's own pre-RPC gate refused with
+  "labels/tags must be known before update; no machine RPC was sent" — any
+  `running` flip or size change on such a machine failed. An omitted
+  description now follows the create-time exemption: the update RPC does not
+  name it, the cluster keeps its own, and the read-back fills state.
+  Configured unknowns and every other unknown attribute are still refused
+  before an RPC. Found by the live acceptance suite's running=false scenario
+  .
+- **Non-OCI create validation matches the API.** New EFI and point-fork creates
+  reject non-empty `command`/`args` before any RPC. EFI creates and EFI forks
+  also reject environment configuration. An OCI fork applies environment after
+  create with stop/set/start, so its initial create request has no environment.
+  Direct OCI creates send the full `Inside` configuration in the create request,
+  including when `running = false`; that flag stops only after create, and an
+  initial boot may already have occurred. Live first-boot workload behavior was not verified.
+- **Immutable sources are not adopted on import — except a fork's
+  `point_id`.** Adding or changing an immutable disk source (`image`, `url`,
+  `copy_of`) on an existing object requires replacement, including when import
+  left the source null and configuration supplies one. A machine's origin is
+  the exception: the cluster clears a fork's origin once the fork has run, so
+  import records `point_id` null while the configured value is the machine's
+  real origin, and the update RPC carries no source field, so adopting it in
+  place misrepresents nothing. Replacing such a fork would keep its copied
+  boot disk, which the cluster refuses to start the fork from once written. A
+  change between two known origins still replaces.
+- **Fork import scenario is live again (was reported blocked).** The
+  replacement 06a7aab planned for an imported fork whose configuration
+  re-supplies `point_id` cannot execute: it keeps the fork's copied boot disk
+  (its own resource), and the cluster refuses a boot disk a fork of the point
+  has already written. The scenario now expects the in-place adoption again.
+- **SSH key create requires non-blank `gateway_id` and `public_key` and refuses
+  a typed `KeyTwice` duplicate instead of adopting it**; import the existing key
+  instead. Key identity ignores comments and surrounding whitespace, so
+  comment-only edits do not force replacement. Successful duplicate authorize
+  semantics were not live-verified.
+- **Acceptance and benchmark scripting.** Acceptance saves exact IDs for
+  imports, checks duplicate SSH-key refusal followed by import and a clean
+  plan, ties validation diagnostics to their resources, and reports skipped
+  TLS coverage in its final output. Its scenario count and cleanup wording now
+  match the script. Benchmark requires a clean post-apply plan and cleans up
+  on failures and signals. The web-server upgrade walkthrough now removes
+  capture/fork IDs from state before removing configuration and uses the
+  saved point's `boot_disk` for rollback.
+
+These corrections were live-verified on 2026-12-28: the full acceptance
+suite passed all 26 scenarios (`ACCEPTANCE-OK`), author-reported, with no
+logs retained. The specific behaviors noted above as not live-verified
+(live first-boot workload behavior and successful duplicate-authorize
+semantics) remain unverified live.
+
+### Added
+
+- **In-memory fake of the control API for unit tests.**
+  `internal/provider/fake_cluster_test.go` serves the same RPCs over plain
+  gRPC on a loopback port, so create/read/update/delete/import lifecycles for
+  network, disk, and machine
+  (`internal/provider/integration_test.go`) run in CI with no cluster and no
+  credentials. CI comments and the README describe the scope: it is a fake,
+  not the real API.
+- **Architecture diagram** (`.github/assets/architecture-light.svg` and
+  `architecture-dark.svg`) showing Terraform, the provider, and the control
+  API, with the cluster's managed object kinds labeled as a subset.
+- **Security policy** ([`SECURITY.md`](SECURITY.md)) and a Code of Conduct
+  ([`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)).
+
+### Changed
+
+- **CI pins third-party Actions to commit SHAs** (`actions/checkout`,
+  `actions/setup-go`, `hashicorp/setup-terraform`), lint is blocking, and the
+  example fmt/init/validate checks run offline against a built provider
+  binary. `govulncheck` runs in CI but does not block merges.
+- **`internal/client/grpc.go` split into per-area files** (`grpc_disk.go`,
+  `grpc_host.go`, `grpc_machine.go`, `grpc_network.go`, `grpc_point.go`,
+  `grpc_port.go`, `grpc_secrets.go`, `grpc_ssh.go`, and helpers) with no
+  behavior change.
+- **ValidateConfig skips unresolved secret references** (crash fix), and the
+  egress action/destination checks skip not-yet-known values at plan,
+  re-running on the resolved configuration at apply.
+- The README states the actual acceptance scenario count, describes the
+  inventory check's limits, and marks historical green runs as author-reported;
+  the `dev_overrides` instructions point at the directory containing the
+  built binary.
+
+### Also fixed
+
+- **Import-safe defaults.** Host `mode`/`port`, public_port
+  `protocol`/`net`/`target_port`, disk/point `pinned`, and machine `running`
+  no longer use a static `Default`, which also fired on existing resources:
+  an import leaves those attributes null in state, so the default seeded the
+  plan and produced a perpetual destructive diff. They now use the
+  `keepStateUnlessConfigured`/`defaultWhenNew` pattern machine
+  `kind`/`cpus`/`memory_bytes` already use; new-resource behavior is
+  unchanged, and `mode`/`protocol` still force replacement on a real change.
+- **Machine event stream reopens back off with jitter.** A transient drop
+  reopened the Events stream after a fixed 100ms; reopen delays double from
+  100ms with jitter spread across the whole interval, reaching up to ~10s at
+  the 5s cap, and a failed reopen is retried until the wait's context ends
+  instead of ending the follow. `waitPhase` already derived an
+  always-cancelled context; its regression test stays.
+- **Comments aligned with code.** `ImageSays` is always set by `toDisk`
+  (empty fields, not nil, for an uninspected image); `AuthorizeSSHKey`
+  answers `KeyTwice` for a held key rather than succeeding idempotently;
+  secret-store values do live in Terraform state — only the cluster never
+  returns them.
+- **The acceptance workflow pins the vx installer.** Both the installer
+  script and the vx 0.1.24 release archive are checked against recorded
+  sha256 sums (verified against independent fetches on 2026-12-28).
+
 ## [0.3.10] - 2026-12-27
 
-Verified against virtax 0.1.23 at rules 12 (full acceptance suite green,
-three runs). No provider changes were needed for the rules raise itself.
+Author-reported verification against virtax 0.1.23 at rules 12 (full acceptance
+suite green, three runs); no logs or other artifacts are retained. No provider
+changes were needed for the rules raise itself.
 
 ### Added
 
@@ -20,8 +134,9 @@ three runs). No provider changes were needed for the rules raise itself.
 
 ## [0.3.9] - 2026-12-27
 
-Verified against virtax 0.1.22 (in-place cluster upgrade from 0.1.21; full
-acceptance suite green). Virtax 0.1.22 refuses a machine made from a point
+Author-reported verification against virtax 0.1.22 (in-place cluster upgrade
+from 0.1.21; full acceptance suite green); no logs or other artifacts are
+retained. Virtax 0.1.22 refuses a machine made from a point
 over a disk that is not the point's, so the old fork recipe — copy the live
 boot disk — is rejected.
 
@@ -236,10 +351,11 @@ boot disk — is rejected.
 ### Added
 
 - Secret handling: `virtax_secret_store` (write-only, always `Sensitive`,
-  `secret_names` reports names only), `virtax_registry_credential` (the
-  password is a secret, so no password enters state), `virtax_ssh_key`
-  (authorized at a gateway, revoked on destroy), and `virtax_machine`
-  secret reading via `env_secret`, `env_from` and `secret_files` — applied
+  `secret_names` reports names only), `virtax_registry_credential` (stores a
+  reference to the password rather than the password itself; referenced
+  secret-store values still live in Terraform state), `virtax_ssh_key`
+  (authorized at a gateway, revoked on destroy), and `virtax_machine` secret
+  reading via `env_secret`, `env_from` and `secret_files` — applied
   before the machine's first start.
 - `virtax_machine` resize ceiling (`max_cpus`, `max_memory_bytes`) set at
   create, so a later resize grows in place instead of failing.

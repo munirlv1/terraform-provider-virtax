@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -79,7 +79,11 @@ func (r *networkResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	n, err := r.client.CreateNetwork(ctx, plan.Range.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	n, err := r.client.CreateNetwork(ctx, plan.Range.ValueString(), described)
 	if err != nil {
 		resp.Diagnostics.AddError("Create network failed", err.Error())
 		return
@@ -105,7 +109,11 @@ func (r *networkResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	n, err := r.client.UpdateNetwork(ctx, plan.ID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	n, err := r.client.UpdateNetwork(ctx, plan.ID.ValueString(), described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update network failed", err.Error())
 		return
@@ -197,10 +205,13 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"pinned": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
-				Default:  booldefault.StaticBool(false),
+				PlanModifiers: []planmodifier.Bool{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{boolValue: false},
+				},
 				Description: "Whether the cluster keeps the disk on workers, so any worker can start a " +
 					"machine from it without fetching it first (Disk/Pin). A pinned disk is kept on " +
-					"every worker of its architecture.",
+					"every worker of its architecture. Defaults to false.",
 			},
 			"lost": schema.BoolAttribute{
 				Computed:      true,
@@ -213,7 +224,7 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"lost_worker": schema.StringAttribute{
 				Computed:      true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-				Description: "Name of the worker whose local store lost the disk's newest writes, empty " +
+				Description: "Name of the worker whose local store lost the disk's newest writes, null " +
 					"when the disk is not lost.",
 			},
 		}),
@@ -224,16 +235,33 @@ func (r *diskResource) Configure(_ context.Context, req resource.ConfigureReques
 	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
 }
 
-// ValidateConfig enforces the one source the API takes: exactly one of
-// size_bytes, image, url or copy_of.
-func (r *diskResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var cfg diskModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+func (r *diskResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var state diskModel
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	}
+	if resp.Diagnostics.HasError() || req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	var plan diskModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	sourceConfigured := func(value types.String) bool {
+		return !value.IsNull() && !value.IsUnknown() && value.ValueString() != ""
+	}
+	if emptyString(state.Image) && emptyString(state.URL) && emptyString(state.CopyOf) &&
+		(sourceConfigured(plan.Image) || sourceConfigured(plan.URL) || sourceConfigured(plan.CopyOf)) {
+		// An existing source-less disk cannot gain a source through the update
+		// RPCs. Each source modifier has already handled its own null transition.
+		resp.RequiresReplace = path.Paths{path.Root("image"), path.Root("url"), path.Root("copy_of")}
+	}
+}
+
+func diskSourceCount(cfg diskModel) (int, bool) {
 	if cfg.Image.IsUnknown() || cfg.URL.IsUnknown() || cfg.CopyOf.IsUnknown() || cfg.SizeBytes.IsUnknown() {
-		return
+		return 0, false
 	}
 	set := 0
 	for _, source := range []types.String{cfg.Image, cfg.URL, cfg.CopyOf} {
@@ -244,9 +272,38 @@ func (r *diskResource) ValidateConfig(ctx context.Context, req resource.Validate
 	if !cfg.SizeBytes.IsNull() && cfg.SizeBytes.ValueInt64() > 0 {
 		set++
 	}
+	return set, true
+}
+
+func invalidDiskSource(diags *diag.Diagnostics) {
+	diags.AddError("Invalid disk source", "Set exactly one of size_bytes, image, url or copy_of.")
+}
+
+// ValidateConfig enforces the one source the API takes: exactly one of
+// size_bytes, image, url or copy_of. Unknown values are checked again at apply.
+func (r *diskResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg diskModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	set, known := diskSourceCount(cfg)
+	if !known {
+		return
+	}
 	if set != 1 {
-		resp.Diagnostics.AddError("Invalid disk source",
-			"Set exactly one of size_bytes, image, url or copy_of.")
+		invalidDiskSource(&resp.Diagnostics)
+	}
+}
+
+func validateResolvedDiskSource(cfg diskModel, diags *diag.Diagnostics) {
+	set, known := diskSourceCount(cfg)
+	if !known {
+		diags.AddError("Invalid disk source", "Disk source values must be known before create.")
+		return
+	}
+	if set != 1 {
+		invalidDiskSource(diags)
 	}
 }
 
@@ -277,8 +334,15 @@ func diskState(ctx context.Context, d *client.Disk, prior *diskModel) diskModel 
 }
 
 func (r *diskResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan diskModel
+	var plan, cfg diskModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Source selection comes from configuration: size_bytes is computed and
+	// may legitimately be unknown in an image/url/copy plan.
+	validateResolvedDiskSource(cfg, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -290,14 +354,17 @@ func (r *diskResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if !plan.SizeBytes.IsNull() && !plan.SizeBytes.IsUnknown() {
 		src.SizeBytes = uint64(plan.SizeBytes.ValueInt64())
 	}
-	d, err := r.client.CreateDisk(ctx, src, plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	d, err := r.client.CreateDisk(ctx, src, described)
 	if d != nil && err == nil && plan.Pinned.ValueBool() {
 		pinned, perr := r.client.PinDisk(ctx, d.ID, nil)
-		if perr != nil {
-			err = perr
-		} else {
+		if pinned != nil {
 			d = pinned
 		}
+		err = perr
 	}
 	if d != nil {
 		// Keep the disk in state even when it failed to become ready,
@@ -321,6 +388,41 @@ func (r *diskResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		}}, func(d *client.Disk) any { return diskState(ctx, d, &state) })
 }
 
+func sameImmutableSource(state, plan types.String) bool {
+	if state.IsUnknown() || plan.IsUnknown() {
+		return false
+	}
+	if state.IsNull() || state.ValueString() == "" {
+		return plan.IsNull() || plan.ValueString() == ""
+	}
+	return !plan.IsNull() && plan.ValueString() == state.ValueString()
+}
+
+// validateImmutableMachineSource refuses a change between two known origins
+// before any RPC. An origin the state does not hold is adopted from the
+// configuration instead (adoptOriginWhenEmpty): the cluster clears a fork's
+// origin once it has run, so import records point_id null while the origin it
+// names is the machine's real one, and the update RPC carries no source field.
+func validateImmutableMachineSource(state, plan machineModel, diags *diag.Diagnostics) {
+	if !sameImmutableSource(state.PointID, plan.PointID) &&
+		!state.PointID.IsNull() && !state.PointID.IsUnknown() && state.PointID.ValueString() != "" {
+		diags.AddAttributeError(path.Root("point_id"), "Immutable machine source changed",
+			"point_id cannot change on an existing machine; replace the machine instead. No machine RPC was sent.")
+	}
+}
+
+func validateImmutableDiskSources(state, plan diskModel, diags *diag.Diagnostics) {
+	for _, source := range []struct {
+		name        string
+		state, plan types.String
+	}{{"image", state.Image, plan.Image}, {"url", state.URL, plan.URL}, {"copy_of", state.CopyOf, plan.CopyOf}} {
+		if !sameImmutableSource(source.state, source.plan) {
+			diags.AddAttributeError(path.Root(source.name), "Immutable disk source changed",
+				source.name+" cannot change on an existing disk; replace the disk instead. No disk RPC was sent.")
+		}
+	}
+}
+
 func (r *diskResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state diskModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -328,29 +430,52 @@ func (r *diskResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	validateImmutableDiskSources(state, plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Reject a shrink before any RPC: metadata must not change on an
+	// update that is going to fail anyway.
+	if plan.SizeBytes.ValueInt64() < state.SizeBytes.ValueInt64() {
+		resp.Diagnostics.AddError("Disk cannot shrink",
+			"size_bytes is smaller than the disk; virtax disks only grow.")
+		return
+	}
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update disk failed", err.Error())
 		return
 	}
 	if plan.SizeBytes.ValueInt64() > int64(d.SizeBytes) {
-		d, err = r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(plan.SizeBytes.ValueInt64()))
-		if err != nil {
-			resp.Diagnostics.AddError("Grow disk failed", err.Error())
+		next, growErr := r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(plan.SizeBytes.ValueInt64()))
+		if next != nil {
+			d = next
+		}
+		if growErr != nil {
+			// Metadata was updated, but the new size was not confirmed.
+			resp.Diagnostics.Append(resp.State.Set(ctx, diskState(ctx, d, &state))...)
+			resp.Diagnostics.AddError("Grow disk failed", growErr.Error())
 			return
 		}
-	} else if plan.SizeBytes.ValueInt64() < state.SizeBytes.ValueInt64() {
-		resp.Diagnostics.AddError("Disk cannot shrink",
-			"size_bytes is smaller than the disk; virtax disks only grow.")
-		return
 	}
 	if plan.Pinned.ValueBool() != d.Pinned {
+		var next *client.Disk
 		if plan.Pinned.ValueBool() {
-			d, err = r.client.PinDisk(ctx, plan.ID.ValueString(), nil)
+			next, err = r.client.PinDisk(ctx, plan.ID.ValueString(), nil)
 		} else {
-			d, err = r.client.UnpinDisk(ctx, plan.ID.ValueString())
+			next, err = r.client.UnpinDisk(ctx, plan.ID.ValueString())
+		}
+		if next != nil {
+			d = next
 		}
 		if err != nil {
+			// Keep every confirmed change; prior state supplies only fields the
+			// remote object cannot confirm, rather than desired plan values.
+			resp.Diagnostics.Append(resp.State.Set(ctx, diskState(ctx, d, &state))...)
 			resp.Diagnostics.AddError("Change disk pin failed", err.Error())
 			return
 		}

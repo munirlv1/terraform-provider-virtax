@@ -108,8 +108,11 @@ func toSSHKey(k *clusterpb.SshKey, gateway string) *SSHKey {
 	}
 }
 
-// AuthorizeSSHKey lets key sign in at the gateway. It is idempotent: the
-// cluster takes the same key again without error.
+// AuthorizeSSHKey lets key sign in at the gateway. Authorizing a key the
+// gateway already holds is not an error-free idempotent re-issue: the cluster
+// answers FailedPrecondition with a KeyTwice detail, which callers handle
+// (the ssh key resource adopts an existing key on import paths and refuses it
+// on create); success otherwise means the key was authorized now.
 func (c *grpcClient) AuthorizeSSHKey(ctx context.Context, gateway, key string, users []string, d Described) (*SSHKey, error) {
 	return getOne(ctx, "authorize ssh key", grpcCall(c.gateways.Authorize),
 		&gatewaypb.AuthorizeRequest{Gateway: gateway, Key: key, Users: users, Described: described(d)},

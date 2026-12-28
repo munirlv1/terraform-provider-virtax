@@ -34,6 +34,6 @@ output "boot_size" {
 - `ready` (Boolean) Whether the disk is ready.
 - `architecture` (String) Disk architecture reported by the cluster.
 - `lost` (Boolean) True when the worker that had the disk's newest writes lost its local store (virtax rules 12). The disk can only be removed while it is lost.
-- `lost_worker` (String) Name of the worker whose local store lost the disk's newest writes, empty when the disk is not lost.
+- `lost_worker` (String) Name of the worker whose local store lost the disk's newest writes, null (unset) when the disk is healthy (`lost = false`).
 - `labels` (Map of String) Labels.
 - `tags` (List of String) Tags.

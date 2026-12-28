@@ -94,8 +94,12 @@ The same example lives in [`examples/demo`](https://github.com/munirlv1/terrafor
 - **Resize.** Change `cpus` or `memory_bytes` and the machine is resized in
   place — no destroy. Growth is capped by `max_cpus` / `max_memory_bytes`,
   fixed at create.
-- **Start and stop.** Set `running = false` and the machine is stopped; set it
-  back and it starts, with the apply waiting for the phase.
+- **Start and stop.** Set `running = false` to stop a running machine; set it
+  back to start it, with apply waiting for the phase. This boolean is not a
+  complete phase enum: a settled paused or hibernated machine also reads as
+  `false` and is preserved by unrelated updates. A confirmed resize attempts to
+  restore that phase after a fresh read; an ambiguous phase failure instead
+  retains last-known state without a competing restoration RPC.
 - **Rename.** Most resources take a `name`; renaming updates the cluster
   object in place.
 

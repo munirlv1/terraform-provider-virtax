@@ -5,11 +5,15 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
 // machineObject is the resource-level value a plan modifier sees around one
@@ -35,20 +39,68 @@ func TestAdoptWhenEmpty(t *testing.T) {
 		wantReplacement bool
 		new             bool
 	}{
-		{"import adopts configured point", types.StringNull(), types.StringValue("pnt_1"), types.StringUnknown(), types.StringValue("pnt_1"), false, false},
-		{"unchanged keeps value", types.StringValue("pnt_1"), types.StringValue("pnt_1"), types.StringValue("pnt_1"), types.StringValue("pnt_1"), false, false},
-		{"real change replaces", types.StringValue("pnt_1"), types.StringValue("pnt_2"), types.StringValue("pnt_2"), types.StringValue("pnt_2"), true, false},
-		{"removed value replaces", types.StringValue("pnt_1"), types.StringNull(), types.StringNull(), types.StringNull(), true, false},
-		{"unknown configured value plans a replacement", types.StringValue("pnt_1"), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), true, false},
+		// Create (null raw state): a null attribute adopts the configured value.
+		{"create adopts configured point", types.StringNull(), types.StringValue("pnt_10000000000000000001"), types.StringUnknown(), types.StringValue("pnt_10000000000000000001"), false, true},
+		{"unchanged keeps value", types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), false, false},
+		{"real change replaces", types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_20000000000000000002"), types.StringValue("pnt_20000000000000000002"), types.StringValue("pnt_20000000000000000002"), true, false},
+		{"removed value replaces", types.StringValue("pnt_10000000000000000001"), types.StringNull(), types.StringNull(), types.StringNull(), true, false},
+		{"unknown configured value plans a replacement", types.StringValue("pnt_10000000000000000001"), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), true, false},
 		{"unknown configured value on a new machine needs none", types.StringNull(), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), false, true},
-		// Nothing in state to differ from: the value is adopted at apply, when
-		// it is known, as the known one above is adopted at plan.
-		{"unknown configured value with nothing to adopt plans none", types.StringNull(), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), false, false},
+		// On an existing object (non-null raw state), null→non-null on an
+		// immutable source is a change no update RPC can apply: it replaces.
+		{"existing object null to set replaces", types.StringNull(), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), true, false},
+		{"existing object unknown from null replaces", types.StringNull(), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), true, false},
+		{"existing empty to null converges without changing proposed null", types.StringValue(""), types.StringNull(), types.StringNull(), types.StringNull(), false, false},
+		{"existing null to empty converges without changing proposed empty", types.StringNull(), types.StringValue(""), types.StringValue(""), types.StringValue(""), false, false},
+		{"new null to empty preserves configured empty", types.StringNull(), types.StringValue(""), types.StringValue(""), types.StringValue(""), false, true},
+		{"existing empty to known replaces", types.StringValue(""), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resp := &planmodifier.StringResponse{PlanValue: tt.plan}
 			adoptWhenEmpty{}.PlanModifyString(context.Background(), planmodifier.StringRequest{
+				StateValue: tt.state, ConfigValue: tt.config, PlanValue: tt.plan, State: machineObject(!tt.new),
+			}, resp)
+			if !resp.PlanValue.Equal(tt.wantPlan) {
+				t.Fatalf("plan = %v, want %v", resp.PlanValue, tt.wantPlan)
+			}
+			if resp.RequiresReplace != tt.wantReplacement {
+				t.Fatalf("RequiresReplace = %v, want %v", resp.RequiresReplace, tt.wantReplacement)
+			}
+		})
+	}
+}
+
+// adoptOriginWhenEmpty is the machine point_id's modifier: unlike the disk
+// sources, an origin the state does not hold is adopted from the
+// configuration in place (the cluster clears a fork's origin once it has
+// run), while a change between two known origins still replaces.
+func TestAdoptOriginWhenEmpty(t *testing.T) {
+	tests := []struct {
+		name            string
+		state           types.String
+		config          types.String
+		plan            types.String
+		wantPlan        types.String
+		wantReplacement bool
+		new             bool
+	}{
+		{"create adopts configured point", types.StringNull(), types.StringValue("pnt_10000000000000000001"), types.StringUnknown(), types.StringValue("pnt_10000000000000000001"), false, true},
+		{"import adopts configured point in place", types.StringNull(), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), false, false},
+		{"unknown configured origin is adopted at apply", types.StringNull(), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), false, false},
+		{"unchanged keeps value", types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), false, false},
+		{"real change replaces", types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_20000000000000000002"), types.StringValue("pnt_20000000000000000002"), types.StringValue("pnt_20000000000000000002"), true, false},
+		{"removed value replaces", types.StringValue("pnt_10000000000000000001"), types.StringNull(), types.StringNull(), types.StringNull(), true, false},
+		{"unknown over a known origin replaces", types.StringValue("pnt_10000000000000000001"), types.StringUnknown(), types.StringUnknown(), types.StringUnknown(), true, false},
+		{"existing empty to null converges", types.StringValue(""), types.StringNull(), types.StringNull(), types.StringNull(), false, false},
+		{"existing null to empty converges", types.StringNull(), types.StringValue(""), types.StringValue(""), types.StringValue(""), false, false},
+		{"new null to empty preserves configured empty", types.StringNull(), types.StringValue(""), types.StringValue(""), types.StringValue(""), false, true},
+		{"existing empty to known adopts", types.StringValue(""), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), types.StringValue("pnt_10000000000000000001"), false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &planmodifier.StringResponse{PlanValue: tt.plan}
+			adoptOriginWhenEmpty{}.PlanModifyString(context.Background(), planmodifier.StringRequest{
 				StateValue: tt.state, ConfigValue: tt.config, PlanValue: tt.plan, State: machineObject(!tt.new),
 			}, resp)
 			if !resp.PlanValue.Equal(tt.wantPlan) {
@@ -73,9 +125,55 @@ func TestKeepStateUnlessConfigured(t *testing.T) {
 	}
 }
 
-// G4: the API reports a mode as "0" plus its shortest octal form, so only
+// The import-safe defaults (host mode/port, public_port protocol/net/
+// target_port, disk/point pinned, machine running) keep the value the cluster
+// reports when the configuration omits the attribute: an import with the
+// attribute omitted must not plan a destructive change back to the default.
+// This is the shared modifier behind them; the schema wiring is static.
+func TestKeepStateUnlessConfiguredBools(t *testing.T) {
+	resp := &planmodifier.BoolResponse{PlanValue: types.BoolUnknown()}
+	keepStateUnlessConfigured{}.PlanModifyBool(context.Background(), planmodifier.BoolRequest{
+		ConfigValue: types.BoolNull(),
+		StateValue:  types.BoolValue(true),
+		PlanValue:   types.BoolUnknown(),
+	}, resp)
+	if !resp.PlanValue.ValueBool() {
+		t.Fatalf("plan = %v, want the imported true", resp.PlanValue)
+	}
+}
+
+// defaultWhenNew still seeds the schema default on a new resource, where
+// state is null and the configuration omits the attribute, so new-resource
+// behavior is unchanged.
+func TestDefaultWhenNewBools(t *testing.T) {
+	tests := []struct {
+		name     string
+		modifier defaultWhenNew
+		config   types.Bool
+		state    types.Bool
+		want     types.Bool
+	}{
+		{"new machine defaults to running", defaultWhenNew{boolValue: true}, types.BoolNull(), types.BoolNull(), types.BoolValue(true)},
+		{"new disk defaults to unpinned", defaultWhenNew{boolValue: false}, types.BoolNull(), types.BoolNull(), types.BoolValue(false)},
+		{"configured value passes through", defaultWhenNew{boolValue: true}, types.BoolValue(false), types.BoolNull(), types.BoolValue(false)},
+		{"existing resource keeps cluster value", defaultWhenNew{boolValue: true}, types.BoolNull(), types.BoolValue(false), types.BoolUnknown()},
+	}
+	for _, tt := range tests {
+		resp := &planmodifier.BoolResponse{PlanValue: types.BoolUnknown()}
+		tt.modifier.PlanModifyBool(context.Background(), planmodifier.BoolRequest{
+			ConfigValue: tt.config,
+			StateValue:  tt.state,
+			PlanValue:   types.BoolUnknown(),
+		}, resp)
+		if got := resp.PlanValue; got.ValueBool() != tt.want.ValueBool() || got.IsNull() != tt.want.IsNull() {
+			t.Errorf("%s: plan = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The API reports a mode as "0" plus its shortest octal form, so only
 // that spelling can round-trip through state without planning a replacement.
-// Section 2.4: an import has no state for an explicitly empty collection, so
+// An import has no state for an explicitly empty collection, so
 // it must not plan a replacement for it; a real change still replaces.
 func TestRequiresReplaceUnlessEmpty(t *testing.T) {
 	empty := types.ListValueMust(types.StringType, nil)
@@ -123,7 +221,7 @@ func TestRequiresReplaceUnlessEmpty(t *testing.T) {
 	if resp.RequiresReplace {
 		t.Error("removing an explicit empty map plans a replacement")
 	}
-	// Section 2.3: a configured map that is unknown at plan may resolve to a
+	// A configured map that is unknown at plan may resolve to a
 	// different value, so it plans the replacement instead of an update that
 	// would fail at apply.
 	resp = &planmodifier.MapResponse{PlanValue: types.MapUnknown(types.StringType)}
@@ -136,7 +234,7 @@ func TestRequiresReplaceUnlessEmpty(t *testing.T) {
 	}
 }
 
-// Section 2.2: a string the API reports as absent when it is configured empty
+// A string the API reports as absent when it is configured empty
 // converges instead of replacing: an import's empty value is written to state
 // by the update, and removing an explicit empty drops it again.
 func TestRequiresReplaceUnlessEmptyString(t *testing.T) {
@@ -170,7 +268,7 @@ func TestRequiresReplaceUnlessEmptyString(t *testing.T) {
 	}
 }
 
-// Section 2.2: a secret file configured with user = "" reads back as no user,
+// A secret file configured with user = "" reads back as no user,
 // so that difference is the in-place update that writes the empty user to
 // state, not a replacement. Any other difference still replaces.
 func TestSecretFilesEmptyUserConvergence(t *testing.T) {
@@ -260,20 +358,30 @@ func TestImportTargetOf(t *testing.T) {
 		kind, in string
 		want     importTarget
 	}{
-		{"network", "net_abc123", importAsID},
+		{"network", "net_0123456789abcdef0123", importAsID},
+		{"network", "net_abc123", importAsName},
+		{"network", "net_dead", importAsName},
 		{"network", "web", importAsName},
-		{"disk", "dsk_1", importAsID},
+		{"network", "web_prod", importAsName},
+		{"disk", "dsk_0123456789abcdef0123", importAsID},
+		{"disk", "dsk_1", importAsName},
 		{"disk", "web boot", importAsName},
+		{"disk", "my_disk", importAsName},
 		{"machine", "mch_233de4389720294a2ec8", importAsID},
 		{"machine", "web", importAsName},
-		{"point", "pnt_1", importAsID},
+		{"point", "pnt_0123456789abcdef0123", importAsID},
 		{"point", "base-point", importAsName},
-		{"point", "ptp_1", importAsUnknown},
+		{"point", "base_point", importAsName},
 		{"public port", "prt_5f6502cd90e29fcbcf1a", importAsID},
 		{"public port", "http", importAsName},
-		// Another kind's id given here is neither a name nor this kind's id.
-		{"network", "dsk_1", importAsUnknown},
-		{"disk", "mch_233de4389720294a2ec8", importAsUnknown},
+		// Descriptive names may resemble another kind's id.
+		{"network", "dsk_1", importAsName},
+		{"network", "dsk_dead", importAsName},
+		{"disk", "mch_233de4389720294a2ec8", importAsName},
+		// A value with this kind's prefix but a non-hex suffix is a name,
+		// not an id.
+		{"network", "net_my_network", importAsName},
+		{"point", "pnt_base", importAsName},
 	}
 	for _, tt := range tests {
 		if got := importTargetOf(tt.kind, tt.in); got != tt.want {
@@ -282,18 +390,55 @@ func TestImportTargetOf(t *testing.T) {
 	}
 }
 
-// A live point id is pnt_<hex> (REPORT). If the prefix table drifted, an
-// import by id would read the id as a name and fail "No point is named".
+func TestImportIDShapedDescriptiveNameUsesExactLookup(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"dsk_dead", "net_dead"} {
+		t.Run(name, func(t *testing.T) {
+			sch := schemaOf(t, NewNetworkResource())
+			resp := &resource.ImportStateResponse{State: tfsdk.State{
+				Schema: sch,
+				Raw:    tftypes.NewValue(sch.Type().TerraformType(ctx), nil),
+			}}
+			calls := 0
+			importByNameOrID(ctx, "network", name,
+				func(_ context.Context, matching *client.Matching) ([]client.Network, error) {
+					calls++
+					if matching == nil || matching.Name != name || len(matching.Labels) != 0 || len(matching.Tags) != 0 {
+						t.Fatalf("matching = %+v, want exact name %s", matching, name)
+					}
+					return []client.Network{{ID: "net_0123456789abcdef0123", Name: name}}, nil
+				},
+				func(n client.Network) string { return n.ID },
+				func(n client.Network) string { return n.Name },
+				resp,
+			)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("ImportState: %v", resp.Diagnostics)
+			}
+			if calls != 1 {
+				t.Fatalf("list calls = %d, want 1", calls)
+			}
+			var id string
+			resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("id"), &id)...)
+			if resp.Diagnostics.HasError() || id != "net_0123456789abcdef0123" {
+				t.Fatalf("imported id = %q, diagnostics = %v", id, resp.Diagnostics)
+			}
+		})
+	}
+}
+
+// A point id is pnt_<hex>. If the prefix table drifted, an import by id
+// would read the id as a name and fail "No point is named".
 func TestImportPointByClusterID(t *testing.T) {
 	if got := importTargetOf("point", "pnt_9952a6e14996c5c72eca"); got != importAsID {
 		t.Fatalf("a point id (pnt_) imported as %v, want importAsID", got)
 	}
-	if got := importTargetOf("point", "dsk_1"); got != importAsUnknown {
-		t.Fatalf("another kind's id imported as %v, want importAsUnknown", got)
+	if got := importTargetOf("point", "dsk_1"); got != importAsName {
+		t.Fatalf("another kind's id-shaped name imported as %v, want importAsName", got)
 	}
 }
 
-// M2: a cleared collection is empty in the plan but absent from the API, so
+// A cleared collection is empty in the plan but absent from the API, so
 // state adopts the empty value instead of nulling it (which would plan a diff
 // forever and trip the inconsistent-result check).
 func TestAdoptEmptyCollections(t *testing.T) {
@@ -313,7 +458,7 @@ func TestAdoptEmptyCollections(t *testing.T) {
 	if !got.Labels.IsNull() {
 		t.Fatalf("labels = %v, want null", got.Labels)
 	}
-	// G3: a non-empty prior the API no longer reports is a clear out of band;
+	// A non-empty prior the API no longer reports is a clear out of band;
 	// adopting it would mask the drift, so it stays null.
 	prior.Labels = types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("b")})
 	prior.Tags = types.ListValueMust(types.StringType, []attr.Value{types.StringValue("x")})

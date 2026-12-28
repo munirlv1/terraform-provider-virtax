@@ -9,9 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -43,7 +41,7 @@ func (r *hostResource) Metadata(_ context.Context, req resource.MetadataRequest,
 func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A virtax host: a DNS name the cluster serves, routed to a port of a machine. " +
-			"Creation waits until the host is ready (certificate issued).",
+			"Creation waits until the name resolves and, for mode tls, a certificate is issued.",
 		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
 			"id": idAttr(),
 			"hostname": schema.StringAttribute{
@@ -55,12 +53,13 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"mode": schema.StringAttribute{
 				Optional: true,
 				Computed: true,
-				Default:  stringdefault.StaticString("http"),
 				PlanModifiers: []planmodifier.String{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{stringValue: "http"},
 					stringplanmodifier.RequiresReplace(),
 				},
 				Validators:  []validator.String{oneOfString{"http", "tls", "pass"}},
-				Description: "http, tls or pass.",
+				Description: "http, tls or pass. Defaults to http.",
 			},
 			"machine_id": schema.StringAttribute{
 				Optional: true,
@@ -68,11 +67,14 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"Clearing it detaches the host (connections are refused) until a machine_id is set again.",
 			},
 			"port": schema.Int64Attribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(80),
-				Validators:  []validator.Int64{intBetween{1, 65535}},
-				Description: "Port on the machine.",
+				Optional:   true,
+				Computed:   true,
+				Validators: []validator.Int64{intBetween{1, 65535}},
+				PlanModifiers: []planmodifier.Int64{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{int64Value: 80},
+				},
+				Description: "Port on the machine. Defaults to 80.",
 			},
 			"wakes": schema.BoolAttribute{
 				Optional: true,
@@ -147,6 +149,10 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	h, err := r.client.CreateHost(ctx, client.HostSpec{
 		Hostname:      plan.Hostname.ValueString(),
 		Mode:          plan.Mode.ValueString(),
@@ -154,13 +160,16 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 		Port:          uint32(plan.Port.ValueInt64()),
 		Wakes:         plan.Wakes.ValueBool(),
 		ProxyProtocol: plan.ProxyProtocol.ValueBool(),
-		Described:     plan.toClient(ctx, &resp.Diagnostics),
+		Described:     described,
 	})
+	if h != nil {
+		// Keep the host in state even when it failed to become ready,
+		// so destroy can clean it up instead of leaking it.
+		resp.Diagnostics.Append(resp.State.Set(ctx, hostState(ctx, h, &plan))...)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Create host failed", err.Error())
-		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, hostState(ctx, h, &plan))...)
 }
 
 func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -183,20 +192,31 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	id := plan.ID.ValueString()
-	h, err := r.client.UpdateHost(ctx, id, plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	h, err := r.client.UpdateHost(ctx, id, described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update host failed", err.Error())
 		return
 	}
 	// Clearing machine_id detaches the host (to=nil), whatever port says; a
 	// port change re-points it.
+	var next *client.Host
 	if emptyString(plan.MachineID) && !emptyString(state.MachineID) {
-		h, err = r.client.DetachHost(ctx, id)
+		next, err = r.client.DetachHost(ctx, id)
 	} else if plan.MachineID.ValueString() != state.MachineID.ValueString() ||
 		plan.Port.ValueInt64() != state.Port.ValueInt64() {
-		h, err = r.client.PointHost(ctx, id, plan.MachineID.ValueString(), uint32(plan.Port.ValueInt64()))
+		next, err = r.client.PointHost(ctx, id, plan.MachineID.ValueString(), uint32(plan.Port.ValueInt64()))
+	}
+	if next != nil {
+		h = next
 	}
 	if err != nil {
+		// Metadata was updated, but the route was not confirmed. Keep the last
+		// remote object and map unapplied fields from prior state, not the plan.
+		resp.Diagnostics.Append(resp.State.Set(ctx, hostState(ctx, h, &state))...)
 		resp.Diagnostics.AddError("Point host failed", err.Error())
 		return
 	}

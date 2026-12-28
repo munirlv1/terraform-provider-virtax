@@ -4,6 +4,13 @@
 **/.terraform.tfstate.lock.info
 **/*.tfstate
 **/*.tfstate.*
+**/*.tfvars
+**/*.tfvars.json
+crash.log
+crash.*.log
+**/override.tf
+**/override.tf.json
+**/*_override.tf
 
 # Provider builds and packaging output
 /terraform-provider-virtax

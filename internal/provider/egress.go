@@ -117,7 +117,8 @@ func validIPv4Block(s string) bool {
 // The API always requires a policy on update: everything=true is the default,
 // and egress_all=false with no rules means nothing allowed.
 func egressFromModel(ctx context.Context, all types.Bool, rules types.List, diags *diag.Diagnostics) *client.Egress {
-	if rules.IsUnknown() {
+	if all.IsUnknown() || rules.IsUnknown() {
+		diags.AddError("Unresolved egress", "egress_all and egress_rules must be known before a machine RPC; no policy was sent.")
 		return nil
 	}
 	if !rules.IsNull() && len(rules.Elements()) > 0 {
@@ -128,12 +129,24 @@ func egressFromModel(ctx context.Context, all types.Bool, rules types.List, diag
 		}
 		out := &client.Egress{Rules: make([]client.EgressRule, 0, len(items))}
 		for _, item := range items {
+			if item.Action.IsNull() || item.Action.IsUnknown() || item.To.IsNull() || item.To.IsUnknown() ||
+				item.Protocol.IsUnknown() || item.Ports.IsUnknown() {
+				diags.AddError("Unresolved egress rule", "Every egress rule value must be known before a machine RPC; no policy was sent.")
+				return nil
+			}
 			rule := client.EgressRule{
 				Action:   item.Action.ValueString(),
 				To:       item.To.ValueString(),
 				Protocol: item.Protocol.ValueString(),
 			}
-			if !item.Ports.IsNull() && !item.Ports.IsUnknown() {
+			if !item.Ports.IsNull() {
+				for _, elem := range item.Ports.Elements() {
+					port, ok := elem.(types.String)
+					if !ok || port.IsNull() || port.IsUnknown() {
+						diags.AddError("Unresolved egress port", "Every egress port must be known and non-null before a machine RPC; no policy was sent.")
+						return nil
+					}
+				}
 				raw := listStrings(ctx, item.Ports, diags)
 				if diags.HasError() {
 					return nil

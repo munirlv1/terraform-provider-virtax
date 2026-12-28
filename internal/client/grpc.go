@@ -41,8 +41,9 @@ import (
 //     takes any call and forwards changes to the leader.
 //   - Endpoint "host:port": plain gRPC on that port (tunnels, tests).
 //
-// APIKey is sent as "authorization: Bearer <key>" metadata on every
-// call, the same proof vx reads from VIRTAX_API_KEY.
+// A non-empty APIKey is sent as "authorization: Bearer <key>" metadata on
+// calls, the same proof vx reads from VIRTAX_API_KEY. An empty key installs
+// no authentication interceptor.
 type Config struct {
 	Endpoint    string
 	APIKey      string
@@ -51,19 +52,20 @@ type Config struct {
 }
 
 type grpcClient struct {
-	plaintext   bool // the endpoint is not https://, so calls are not encrypted
-	waitTimeout time.Duration
-	networks    networkpb.NetworkClient
-	disks       diskpb.DiskClient
-	machines    machinectlpb.MachineClient
-	hosts       hostpb.HostClient
-	points      pointpb.PointClient
-	ports       portpb.PortClient
-	cluster     clusterctlpb.ClusterClient
-	secrets     secretpb.SecretClient
-	registries  registrypb.RegistryCredentialClient
-	gateways    gatewaypb.GatewayClient
-	insides     insidepb.InsideClient
+	plaintext    bool // the endpoint is not https://, so calls are not encrypted
+	waitTimeout  time.Duration
+	pollInterval time.Duration
+	networks     networkpb.NetworkClient
+	disks        diskpb.DiskClient
+	machines     machinectlpb.MachineClient
+	hosts        hostpb.HostClient
+	points       pointpb.PointClient
+	ports        portpb.PortClient
+	cluster      clusterctlpb.ClusterClient
+	secrets      secretpb.SecretClient
+	registries   registrypb.RegistryCredentialClient
+	gateways     gatewaypb.GatewayClient
+	insides      insidepb.InsideClient
 }
 
 // Dial opens a client for cfg. It returns an error when the endpoint is
@@ -71,7 +73,11 @@ type grpcClient struct {
 // established lazily by gRPC, so an unreachable cluster surfaces on the
 // first call, not here.
 func Dial(cfg Config) (Client, error) {
-	target, creds, err := dialTarget(cfg)
+	return dial(cfg, nil)
+}
+
+func dial(cfg Config, caPEM []byte) (Client, error) {
+	target, creds, err := dialTargetCA(cfg, caPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -107,23 +113,28 @@ func Dial(cfg Config) (Client, error) {
 		wait = 10 * time.Minute
 	}
 	return &grpcClient{
-		plaintext:   !strings.HasPrefix(strings.TrimSpace(cfg.Endpoint), "https://"),
-		waitTimeout: wait,
-		networks:    networkpb.NewNetworkClient(conn),
-		disks:       diskpb.NewDiskClient(conn),
-		machines:    machinectlpb.NewMachineClient(conn),
-		hosts:       hostpb.NewHostClient(conn),
-		points:      pointpb.NewPointClient(conn),
-		ports:       portpb.NewPortClient(conn),
-		cluster:     clusterctlpb.NewClusterClient(conn),
-		secrets:     secretpb.NewSecretClient(conn),
-		registries:  registrypb.NewRegistryCredentialClient(conn),
-		gateways:    gatewaypb.NewGatewayClient(conn),
-		insides:     insidepb.NewInsideClient(conn),
+		plaintext:    !strings.HasPrefix(strings.TrimSpace(cfg.Endpoint), "https://"),
+		waitTimeout:  wait,
+		pollInterval: 5 * time.Second,
+		networks:     networkpb.NewNetworkClient(conn),
+		disks:        diskpb.NewDiskClient(conn),
+		machines:     machinectlpb.NewMachineClient(conn),
+		hosts:        hostpb.NewHostClient(conn),
+		points:       pointpb.NewPointClient(conn),
+		ports:        portpb.NewPortClient(conn),
+		cluster:      clusterctlpb.NewClusterClient(conn),
+		secrets:      secretpb.NewSecretClient(conn),
+		registries:   registrypb.NewRegistryCredentialClient(conn),
+		gateways:     gatewaypb.NewGatewayClient(conn),
+		insides:      insidepb.NewInsideClient(conn),
 	}, nil
 }
 
 func dialTarget(cfg Config) (string, credentials.TransportCredentials, error) {
+	return dialTargetCA(cfg, nil)
+}
+
+func dialTargetCA(cfg Config, caPEM []byte) (string, credentials.TransportCredentials, error) {
 	ep := strings.TrimSpace(cfg.Endpoint)
 	if ep == "" {
 		return "", nil, fmt.Errorf("no endpoint: set provider endpoint or VIRTAX_API")
@@ -143,12 +154,15 @@ func dialTarget(cfg Config) (string, credentials.TransportCredentials, error) {
 		}
 		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
 		if cfg.CACertFile != "" {
-			pem, err := os.ReadFile(cfg.CACertFile)
-			if err != nil {
-				return "", nil, fmt.Errorf("read ca_cert_file: %w", err)
+			if caPEM == nil {
+				var err error
+				caPEM, err = os.ReadFile(cfg.CACertFile)
+				if err != nil {
+					return "", nil, fmt.Errorf("read ca_cert_file: %w", err)
+				}
 			}
 			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
+			if !pool.AppendCertsFromPEM(caPEM) {
 				return "", nil, fmt.Errorf("ca_cert_file %q holds no certificate", cfg.CACertFile)
 			}
 			tlsCfg.RootCAs = pool

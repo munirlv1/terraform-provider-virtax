@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -22,6 +22,55 @@ import (
 )
 
 type machineResource struct{ baseResource }
+
+// machineKindRequiresReplace preserves immutable kind behavior for disk boots.
+// A point fork inherits an omitted kind; an explicit change still replaces.
+type machineKindRequiresReplace struct{}
+
+func (machineKindRequiresReplace) Description(context.Context) string {
+	return "Require replacement when a disk boot's kind changes; a fork inherits its kind."
+}
+
+func (m machineKindRequiresReplace) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (machineKindRequiresReplace) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	var cfg machineModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !emptyString(cfg.PointID) {
+		if req.State.Raw.IsNull() {
+			if cfg.Kind.IsNull() || cfg.Kind.IsUnknown() {
+				resp.PlanValue = types.StringUnknown()
+			}
+			return
+		}
+		if req.Plan.Raw.IsNull() {
+			return
+		}
+		if cfg.Kind.IsNull() {
+			resp.PlanValue = req.StateValue
+			return
+		}
+		if cfg.Kind.IsUnknown() {
+			// An explicitly configured expression may resolve to the other kind.
+			// Keep it unknown and plan replacement rather than pinning old state.
+			resp.PlanValue = types.StringUnknown()
+			resp.RequiresReplace = true
+			return
+		}
+	}
+	// The standard RequiresReplace modifier ignores creates and destroys.
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	if !req.PlanValue.Equal(req.StateValue) {
+		resp.RequiresReplace = true
+	}
+}
 
 type machineModel struct {
 	ID          types.String `tfsdk:"id"`
@@ -65,21 +114,22 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"disk_id": schema.StringAttribute{
 				Optional:      true,
 				PlanModifiers: replace,
-				Description:   "Boot disk ID, e.g. from virtax_disk. Required unless forking needs only point_id plus a copied disk.",
+				Description:   "Boot disk ID, e.g. from virtax_disk. Required for direct boot and fork; for a fork, set it to a copy of the point's frozen boot disk.",
 			},
 			"point_id": schema.StringAttribute{
 				Optional:      true,
-				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
+				PlanModifiers: []planmodifier.String{adoptOriginWhenEmpty{}},
 				Description: "Point to fork from: the new machine carries on where the captured one left off, memory included. " +
+					"Adopted in place from the configuration when the cluster no longer reports it (a fork that has run). " +
 					"A value that is not known at plan time (one that depends on a resource made in the same apply) " +
-					"plans the replacement too, so the apply does not fail with an inconsistent plan.",
+					"plans the replacement too on a change, so the apply does not fail with an inconsistent plan.",
 			},
 			"kind": schema.StringAttribute{
 				Optional:      true,
 				Computed:      true,
-				PlanModifiers: []planmodifier.String{keepStateUnlessConfigured{}, defaultWhenNew{stringValue: "oci"}, stringplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.String{keepStateUnlessConfigured{}, defaultWhenNew{stringValue: "oci"}, machineKindRequiresReplace{}},
 				Validators:    []validator.String{oneOfString{"oci", "efi"}},
-				Description:   "\"oci\" (container image disk) or \"efi\" (firmware boot). Ignored for a point fork, which keeps the point's kind.",
+				Description:   "\"oci\" (container image disk) or \"efi\" (firmware boot). A fork inherits the point's kind when omitted; an explicit value must match it.",
 			},
 			"cpus": schema.Int64Attribute{
 				Optional: true,
@@ -89,7 +139,7 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					defaultWhenNew{int64Value: 1},
 				},
 				Validators: []validator.Int64{intBetween{1, 1<<32 - 1}},
-				Description: "Processors. Defaults to 1 (a fork ignores it: the fork keeps the point's size). " +
+				Description: "Processors. Defaults to 1; a fork inherits the point's size when omitted and an explicit value must match it. " +
 					"Changing it resizes the machine in place.",
 			},
 			"memory_bytes": schema.Int64Attribute{
@@ -100,7 +150,7 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					defaultWhenNew{int64Value: 1 << 30},
 				},
 				Validators: []validator.Int64{intBetween{1, 1<<63 - 1}},
-				Description: "Memory in bytes. Defaults to 1 GiB (a fork ignores it: the fork keeps the point's size). " +
+				Description: "Memory in bytes. Defaults to 1 GiB; a fork inherits the point's size when omitted and an explicit value must match it. " +
 					"Changing it resizes the machine in place.",
 			},
 			"max_cpus": schema.Int64Attribute{
@@ -246,10 +296,13 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 			"running": schema.BoolAttribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(true),
-				Description: "Whether the machine should be running. Apply starts/stops it and waits for the phase.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{boolValue: true},
+				},
+				Description: "Whether the machine should be running. Defaults to true. Apply starts/stops it and waits for the phase.",
 			},
 			"phase": schema.StringAttribute{
 				Computed:    true,
@@ -279,6 +332,121 @@ func (r *machineResource) ValidateConfig(ctx context.Context, req resource.Valid
 		return
 	}
 	validateEgressConfig(ctx, cfg.EgressAll, cfg.EgressRules, cfg.NetworkID, &resp.Diagnostics)
+
+	// A key in both env and env_secret is contradictory: the secret reference
+	// overwrites the literal before any RPC, and read-back can only classify
+	// the one value the API holds. Reject the intersection when both maps are
+	// known.
+	if !cfg.Env.IsNull() && !cfg.Env.IsUnknown() && !cfg.EnvSecret.IsNull() && !cfg.EnvSecret.IsUnknown() {
+		for name := range cfg.Env.Elements() {
+			if _, ok := cfg.EnvSecret.Elements()[name]; !ok {
+				continue
+			}
+			resp.Diagnostics.AddAttributeError(path.Root("env_secret"),
+				"Duplicate environment variable",
+				fmt.Sprintf("%q is set in both env and env_secret; set it in one or the other.", name))
+		}
+	}
+
+	// Boot source: disk_id alone boots it (OCI or EFI); point_id forks and
+	// also needs disk_id as the copied boot disk. Neither is an error the
+	// client would only find at create time.
+	diskSet := !cfg.DiskID.IsNull() && !cfg.DiskID.IsUnknown() && cfg.DiskID.ValueString() != ""
+	pointSet := !cfg.PointID.IsNull() && !cfg.PointID.IsUnknown() && cfg.PointID.ValueString() != ""
+	if !cfg.DiskID.IsUnknown() && !cfg.PointID.IsUnknown() {
+		if !diskSet && !pointSet {
+			resp.Diagnostics.AddAttributeError(path.Root("disk_id"),
+				"Missing boot source",
+				"Set disk_id to boot a disk, or point_id (with disk_id as the copied boot disk) to fork.")
+		}
+		if pointSet && !diskSet {
+			resp.Diagnostics.AddAttributeError(path.Root("disk_id"),
+				"Fork needs a copied boot disk",
+				"point_id forks from a point and also needs disk_id: a copy of the point's boot disk.")
+		}
+	}
+}
+
+// validateResolvedBootSource repeats the cross-field check at apply, when
+// values that were unknown during ValidateConfig have resolved.
+func validateResolvedBootSource(cfg machineModel, diags *diag.Diagnostics) {
+	if cfg.DiskID.IsUnknown() || cfg.PointID.IsUnknown() {
+		diags.AddAttributeError(path.Root("disk_id"), "Unresolved boot source", "disk_id and point_id must be known before create; no machine RPC was sent.")
+		return
+	}
+	diskSet := !cfg.DiskID.IsNull() && cfg.DiskID.ValueString() != ""
+	pointSet := !cfg.PointID.IsNull() && cfg.PointID.ValueString() != ""
+	if !diskSet && !pointSet {
+		diags.AddAttributeError(path.Root("disk_id"), "Missing boot source", "Set disk_id to boot a disk, or point_id with disk_id as the copied boot disk.")
+	}
+	if pointSet && !diskSet {
+		diags.AddAttributeError(path.Root("disk_id"), "Fork needs a copied boot disk", "point_id forks from a point and also needs disk_id: a copy of the point's boot disk.")
+	}
+}
+
+// validateNonOCICreate rejects settings an EFI start cannot represent or the
+// cluster refuses. This belongs to Create, not general ValidateConfig, which
+// also runs for updates of existing resources.
+func validateNonOCICreate(cfg machineModel, env client.MachineEnvironment, diags *diag.Diagnostics) {
+	fork := !emptyString(cfg.PointID)
+	efi := !fork && !cfg.Kind.IsNull() && !cfg.Kind.IsUnknown() && cfg.Kind.ValueString() == "efi"
+	if !fork && !efi {
+		return
+	}
+	for name, value := range map[string]types.List{"command": cfg.Command, "args": cfg.Args} {
+		if !value.IsNull() && !value.IsUnknown() && len(value.Elements()) > 0 {
+			diags.AddAttributeError(path.Root(name), "Unsupported on a non-OCI create",
+				name+" cannot be sent in an EFI or point-fork create request; use an OCI boot.")
+		}
+	}
+	if efi && !environmentEmpty(env) {
+		diags.AddAttributeError(path.Root("env"), "Unsupported on an EFI create",
+			"EFI machines reject inside environment updates; remove env, env_secret, env_from and secret_files.")
+	}
+}
+
+// validateForkCreate checks explicit inherited values against the point before
+// any mutation. Omitted values stay unknown and need no lookup. Environment
+// can be applied after an OCI fork, but an EFI fork rejects it like a direct
+// EFI create.
+func validateForkCreate(ctx context.Context, cfg, plan machineModel, env client.MachineEnvironment, c client.Client, diags *diag.Diagnostics) {
+	if plan.PointID.IsNull() || plan.PointID.IsUnknown() || plan.PointID.ValueString() == "" || diags.HasError() {
+		return
+	}
+	// Only an omitted (null) value inherits. An unknown configured expression
+	// is explicit too: once the plan resolves it, compare that planned value.
+	explicitKind := !cfg.Kind.IsNull()
+	explicitCPUs := !cfg.CPUs.IsNull()
+	explicitMemory := !cfg.MemoryBytes.IsNull()
+	if !explicitKind && !explicitCPUs && !explicitMemory && environmentEmpty(env) {
+		return
+	}
+	point, err := c.GetPoint(ctx, plan.PointID.ValueString())
+	if err != nil {
+		diags.AddError("Read fork point failed", err.Error())
+		return
+	}
+	if point == nil || point.Kind != "oci" && point.Kind != "efi" {
+		diags.AddAttributeError(path.Root("point_id"), "Unknown fork kind",
+			"The point did not report an OCI or EFI shape; explicit fork settings cannot be validated.")
+		return
+	}
+	if explicitKind && plan.Kind.ValueString() != point.Kind {
+		diags.AddAttributeError(path.Root("kind"), "Fork kind mismatch",
+			fmt.Sprintf("kind is %q but the point is %q; omit kind to inherit it.", plan.Kind.ValueString(), point.Kind))
+	}
+	if explicitCPUs && (point.CPUs == 0 || plan.CPUs.ValueInt64() != int64(point.CPUs)) {
+		diags.AddAttributeError(path.Root("cpus"), "Fork size mismatch",
+			fmt.Sprintf("cpus is %d but the point has %d; omit cpus to inherit it.", plan.CPUs.ValueInt64(), point.CPUs))
+	}
+	if explicitMemory && (point.MemoryBytes == 0 || plan.MemoryBytes.ValueInt64() != int64(point.MemoryBytes)) {
+		diags.AddAttributeError(path.Root("memory_bytes"), "Fork size mismatch",
+			fmt.Sprintf("memory_bytes is %d but the point has %d; omit memory_bytes to inherit it.", plan.MemoryBytes.ValueInt64(), point.MemoryBytes))
+	}
+	if point.Kind == "efi" && !environmentEmpty(env) {
+		diags.AddAttributeError(path.Root("env"), "Unsupported on an EFI fork create",
+			"EFI machines reject inside environment updates; remove env, env_secret, env_from and secret_files.")
+	}
 }
 
 // ModifyPlan keeps the two egress attributes consistent when only one is
@@ -290,8 +458,45 @@ func (r *machineResource) ValidateConfig(ctx context.Context, req resource.Valid
 // when the resolved value differs from it, at apply ("inconsistent final
 // plan"). The resolved value is read from the configuration at apply instead
 // (egressAtApply), so the rule the configuration names is the one applied.
+// validateResizeCeilings checks a planned size against both the configured
+// ceiling and the ceiling recorded for an existing machine. It runs before the
+// first update RPC, so an invalid resize cannot follow a metadata mutation.
+func validateResizeCeilings(plan, state machineModel, diags *diag.Diagnostics) {
+	for _, pair := range []struct {
+		current, configured, recorded types.Int64
+		attribute                     string
+	}{
+		{plan.CPUs, plan.MaxCPUs, state.MaxCPUs, "max_cpus"},
+		{plan.MemoryBytes, plan.MaxMemory, state.MaxMemory, "max_memory_bytes"},
+	} {
+		if pair.current.IsNull() || pair.current.IsUnknown() {
+			continue
+		}
+		for _, maximum := range []types.Int64{pair.configured, pair.recorded} {
+			if maximum.IsNull() || maximum.IsUnknown() || maximum.ValueInt64() <= 0 {
+				continue
+			}
+			if maximum.ValueInt64() < pair.current.ValueInt64() {
+				diags.AddAttributeError(path.Root(pair.attribute), "Invalid grow ceiling",
+					pair.attribute+" must be greater than or equal to its current size; raising it requires replacement.")
+				break
+			}
+		}
+	}
+}
+
+func validateMachineCeilings(cfg machineModel, diags *diag.Diagnostics) {
+	validateResizeCeilings(cfg, cfg, diags)
+	if !emptyString(cfg.PointID) &&
+		((!cfg.MaxCPUs.IsNull() && !cfg.MaxCPUs.IsUnknown() && cfg.MaxCPUs.ValueInt64() != 0) ||
+			(!cfg.MaxMemory.IsNull() && !cfg.MaxMemory.IsUnknown() && cfg.MaxMemory.ValueInt64() != 0)) {
+		diags.AddAttributeError(path.Root("point_id"), "Unsupported fork ceiling",
+			"A point fork inherits its size; max_cpus and max_memory_bytes cannot be sent in a fork create request.")
+	}
+}
+
 func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() {
+	if resp.Diagnostics.HasError() || req.Plan.Raw.IsNull() {
 		return
 	}
 	var cfg machineModel
@@ -345,15 +550,46 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		plan.EgressAll = types.BoolValue(true)
 		plan.EgressRules = types.ListNull(egressRuleObjectType())
 	}
-	// A fork's size is the point's, not the schema default: an unset
-	// cpus/memory stays unknown, so the create answer can report what the
-	// point gave the machine without an inconsistent plan.
-	if !cfg.PointID.IsNull() && req.State.Raw.IsNull() {
-		if cfg.CPUs.IsNull() {
+	// A fork inherits omitted size and kind from the point. Keep only omitted
+	// values unknown; explicit values remain known so Create can reject a
+	// mismatch before the mutation instead of hiding it in the plan.
+	if (cfg.PointID.IsUnknown() || !emptyString(cfg.PointID)) && req.State.Raw.IsNull() {
+		if cfg.CPUs.IsNull() || cfg.CPUs.IsUnknown() {
 			plan.CPUs = types.Int64Unknown()
 		}
-		if cfg.MemoryBytes.IsNull() {
+		if cfg.MemoryBytes.IsNull() || cfg.MemoryBytes.IsUnknown() {
 			plan.MemoryBytes = types.Int64Unknown()
+		}
+		if cfg.Kind.IsNull() || cfg.Kind.IsUnknown() {
+			plan.Kind = types.StringUnknown()
+		}
+	}
+	if req.State.Raw.IsNull() {
+		// Optional+computed attributes start unknown when omitted. Resolve only
+		// the direct-boot ceilings the create request can represent; the API
+		// supplies omitted descriptions and fork ceilings. Explicitly configured
+		// unknown expressions stay unknown for Create to reject.
+		if cfg.Name.IsNull() {
+			plan.Name = types.StringUnknown()
+		}
+		if cfg.Labels.IsNull() {
+			plan.Labels = types.MapUnknown(types.StringType)
+		}
+		if cfg.Tags.IsNull() {
+			plan.Tags = types.ListUnknown(types.StringType)
+		}
+		fork := cfg.PointID.IsUnknown() || !emptyString(cfg.PointID)
+		if cfg.MaxCPUs.IsNull() {
+			plan.MaxCPUs = plan.CPUs
+			if fork {
+				plan.MaxCPUs = types.Int64Unknown()
+			}
+		}
+		if cfg.MaxMemory.IsNull() {
+			plan.MaxMemory = plan.MemoryBytes
+			if fork {
+				plan.MaxMemory = types.Int64Unknown()
+			}
 		}
 	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
@@ -392,6 +628,9 @@ func machineState(ctx context.Context, m *client.Machine, prior *machineModel, s
 			out.DiskID = types.StringValue(m.BootDiskID)
 		}
 		out.PointID = prior.PointID
+		if origin := originOf(m); emptyString(prior.PointID) && origin != "" {
+			out.PointID = types.StringValue(origin)
+		}
 		out.Command, out.Args, out.Env = prior.Command, prior.Args, prior.Env
 		out.EnvSecret, out.EnvFrom, out.SecretFiles = prior.EnvSecret, prior.EnvFrom, prior.SecretFiles
 		out.NetworkID = adoptEmptyString(optionalString(m.NetworkID), prior.NetworkID)
@@ -402,7 +641,7 @@ func machineState(ctx context.Context, m *client.Machine, prior *machineModel, s
 			out.Kind = types.StringValue(m.Kind)
 		}
 	} else {
-		out.DiskID, out.PointID = optionalString(m.BootDiskID), optionalString(m.FromPoint)
+		out.DiskID, out.PointID = optionalString(m.BootDiskID), optionalString(originOf(m))
 		insideInto(ctx, &out, m.Inside, says, nil)
 		out.NetworkID = optionalString(m.NetworkID)
 		out.Running = types.BoolValue(m.Phase == "running")
@@ -419,6 +658,10 @@ func machineState(ctx context.Context, m *client.Machine, prior *machineModel, s
 // explicitly empty configured value is kept as well, so it is not read back
 // as null and does not plan a replacement on every apply.
 func insideInto(ctx context.Context, out *machineModel, in *client.Inside, says *client.ImageSays, prior *machineModel) {
+	insideIntoFork(ctx, out, in, says, nil, prior)
+}
+
+func insideIntoFork(ctx context.Context, out *machineModel, in *client.Inside, says *client.ImageSays, inherited *client.Inside, prior *machineModel) {
 	out.Command, out.Args = types.ListNull(types.StringType), types.ListNull(types.StringType)
 	out.Env, out.EnvSecret = types.MapNull(types.StringType), types.MapNull(types.StringType)
 	out.EnvFrom, out.SecretFiles = types.ListNull(types.StringType), types.ListNull(secretFileObjectType())
@@ -438,10 +681,30 @@ func insideInto(ctx context.Context, out *machineModel, in *client.Inside, says 
 	out.Command = imageOrConfigured(in.Command, says.Command, priorCommand)
 	out.Args = imageOrConfigured(in.Args, says.Args, priorArgs)
 	out.Env, out.EnvSecret = insideEnv(ctx, in.Env, says.Env, priorEnv)
+	out.EnvFrom = listValue(in.EnvFrom)
+	if inherited != nil {
+		// Only an exact whole-attribute match is provably inherited. Partial
+		// subtraction could hide an out-of-band removal or change.
+		if priorCommand.IsNull() && equalStrings(in.Command, inherited.Command) {
+			out.Command = types.ListNull(types.StringType)
+		}
+		if priorArgs.IsNull() && equalStrings(in.Args, inherited.Args) {
+			out.Args = types.ListNull(types.StringType)
+		}
+		if priorEnv.IsNull() && priorEnvSecret.IsNull() && equalEnv(in.Env, inherited.Env) {
+			out.Env, out.EnvSecret = types.MapNull(types.StringType), types.MapNull(types.StringType)
+		}
+		if priorEnvFrom.IsNull() && equalStrings(in.EnvFrom, inherited.EnvFrom) {
+			out.EnvFrom = types.ListNull(types.StringType)
+		}
+	}
 	out.Env = adoptEmptyMap(out.Env, priorEnv)
 	out.EnvSecret = adoptEmptyMap(out.EnvSecret, priorEnvSecret)
-	out.EnvFrom = adoptEmptyList(listValue(in.EnvFrom), priorEnvFrom)
+	out.EnvFrom = adoptEmptyList(out.EnvFrom, priorEnvFrom)
 	out.SecretFiles = adoptEmptyList(out.SecretFiles, priorSecretFiles)
+	if inherited != nil && priorSecretFiles.IsNull() && equalSecretFiles(in.Files, inherited.Files) {
+		return
+	}
 	if len(in.Files) > 0 {
 		priorUsers := map[string]types.String{}
 		if !priorSecretFiles.IsNull() && !priorSecretFiles.IsUnknown() {
@@ -531,6 +794,34 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
+func equalEnv(a, b map[string]client.EnvValue) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, av := range a {
+		bv, ok := b[name]
+		if !ok || av.Value != bv.Value || (av.Secret == nil) != (bv.Secret == nil) {
+			return false
+		}
+		if av.Secret != nil && *av.Secret != *bv.Secret {
+			return false
+		}
+	}
+	return true
+}
+
+func equalSecretFiles(a, b []client.SecretFile) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func stringList(list types.List) []string {
 	if list.IsNull() || list.IsUnknown() {
 		return nil
@@ -560,13 +851,19 @@ func secretFileObjectType() attr.Type {
 	}}
 }
 
-// machineEnvironmentFromPlan builds the environment with any secret variables,
-// store-wide variables and secret files. Literal env is sent at create; the
-// secret parts are applied with Inside/Environment so their values never pass
-// through state.
+// machineEnvironmentFromPlan builds the environment with literal and secret
+// variables, store-wide variables and secret files. Direct OCI create sends the
+// whole environment; an OCI fork applies it afterward. EFI creates and forks
+// reject environment configuration before mutation.
 func machineEnvironmentFromPlan(ctx context.Context, plan machineModel, diags *diag.Diagnostics) client.MachineEnvironment {
 	env := client.MachineEnvironment{}
 	if !plan.Env.IsNull() && !plan.Env.IsUnknown() {
+		for name, value := range plan.Env.Elements() {
+			v, ok := value.(types.String)
+			if !ok || v.IsNull() || v.IsUnknown() {
+				diags.AddAttributeError(path.Root("env").AtMapKey(name), "Unresolved environment variable", "Every environment variable must be known and non-null before a machine RPC.")
+			}
+		}
 		var lit map[string]string
 		diags.Append(plan.Env.ElementsAs(ctx, &lit, false)...)
 		for k, v := range lit {
@@ -577,6 +874,12 @@ func machineEnvironmentFromPlan(ctx context.Context, plan machineModel, diags *d
 		}
 	}
 	if !plan.EnvSecret.IsNull() && !plan.EnvSecret.IsUnknown() {
+		for name, value := range plan.EnvSecret.Elements() {
+			ref, ok := value.(types.String)
+			if !ok || ref.IsNull() || ref.IsUnknown() {
+				diags.AddAttributeError(path.Root("env_secret").AtMapKey(name), "Unresolved secret reference", "Every secret reference must be known and non-null before a machine RPC.")
+			}
+		}
 		var secrets map[string]string
 		diags.Append(plan.EnvSecret.ElementsAs(ctx, &secrets, false)...)
 		for name, ref := range secrets {
@@ -592,9 +895,27 @@ func machineEnvironmentFromPlan(ctx context.Context, plan machineModel, diags *d
 		}
 	}
 	if !plan.EnvFrom.IsNull() && !plan.EnvFrom.IsUnknown() {
+		for i, value := range plan.EnvFrom.Elements() {
+			store, ok := value.(types.String)
+			if !ok || store.IsNull() || store.IsUnknown() {
+				diags.AddAttributeError(path.Root("env_from").AtListIndex(i), "Unresolved secret store", "Every secret store must be known and non-null before a machine RPC.")
+			}
+		}
 		env.EnvFrom = listStrings(ctx, plan.EnvFrom, diags)
 	}
 	if !plan.SecretFiles.IsNull() && !plan.SecretFiles.IsUnknown() {
+		for i, value := range plan.SecretFiles.Elements() {
+			file, ok := value.(types.Object)
+			if !ok || file.IsNull() || file.IsUnknown() {
+				diags.AddAttributeError(path.Root("secret_files").AtListIndex(i), "Unresolved secret file", "Every secret file must be known and non-null before a machine RPC.")
+				continue
+			}
+			for name, value := range file.Attributes() {
+				if value.IsUnknown() || value.IsNull() && (name == "path" || name == "secret") {
+					diags.AddAttributeError(path.Root("secret_files").AtListIndex(i).AtName(name), "Unresolved secret file", "Secret file path and secret must be known and non-null; optional values must be known before a machine RPC.")
+				}
+			}
+		}
 		var files []secretFileModel
 		diags.Append(plan.SecretFiles.ElementsAs(ctx, &files, false)...)
 		for _, f := range files {
@@ -613,17 +934,97 @@ func machineEnvironmentFromPlan(ctx context.Context, plan machineModel, diags *d
 	return env
 }
 
-// createSize reads a create plan's size, falling back to the default when the
-// plan leaves it unknown (a fork takes the point's size, not the default).
-func createSize(v types.Int64, fallback int64) int64 {
-	if v.IsUnknown() || v.IsNull() {
-		return fallback
+// validateResolvedCreateRequest rejects values the request cannot represent.
+// Omitted fork kind/size/ceilings inherit from the point, and omitted
+// descriptions are computed by the server. Every other unknown would otherwise
+// become a zero value or an allow-all policy.
+func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnostics) {
+	validateResolvedMachineValues(plan, cfg, true, diags)
+}
+
+// validateResolvedMachineValues refuses values an RPC cannot represent: an
+// unknown would convert to a zero value or an allow-all policy. An omitted
+// description is exempt on update too: a create that omitted labels or tags
+// leaves null in state, UseStateForUnknown keeps only a non-null value, so
+// Terraform plans both unknown on every later update, and the update RPC then
+// does not name them — the cluster keeps its own and the read-back fills
+// state. An explicitly configured unknown is still refused, on both paths: it
+// may resolve to something the request would misrepresent.
+func validateResolvedMachineValues(plan, cfg machineModel, create bool, diags *diag.Diagnostics) {
+	fork := !emptyString(plan.PointID)
+	values := []struct {
+		name       string
+		value      attr.Value
+		config     attr.Value
+		inherits   bool
+		serverMade bool
+	}{
+		{name: "disk_id", value: plan.DiskID, config: cfg.DiskID},
+		{name: "kind", value: plan.Kind, config: cfg.Kind, inherits: true},
+		{name: "cpus", value: plan.CPUs, config: cfg.CPUs, inherits: true},
+		{name: "memory_bytes", value: plan.MemoryBytes, config: cfg.MemoryBytes, inherits: true},
+		{name: "max_cpus", value: plan.MaxCPUs, config: cfg.MaxCPUs, inherits: true},
+		{name: "max_memory_bytes", value: plan.MaxMemory, config: cfg.MaxMemory, inherits: true},
+		{name: "command", value: plan.Command, config: cfg.Command},
+		{name: "args", value: plan.Args, config: cfg.Args},
+		{name: "env", value: plan.Env, config: cfg.Env},
+		{name: "env_secret", value: plan.EnvSecret, config: cfg.EnvSecret},
+		{name: "env_from", value: plan.EnvFrom, config: cfg.EnvFrom},
+		{name: "secret_files", value: plan.SecretFiles, config: cfg.SecretFiles},
+		{name: "network_id", value: plan.NetworkID, config: cfg.NetworkID},
+		{name: "running", value: plan.Running, config: cfg.Running},
+		{name: "egress_all", value: plan.EgressAll, config: cfg.EgressAll},
+		{name: "egress_rules", value: plan.EgressRules, config: cfg.EgressRules},
+		{name: "name", value: plan.Name, config: cfg.Name, serverMade: true},
+		{name: "labels", value: plan.Labels, config: cfg.Labels, serverMade: true},
+		{name: "tags", value: plan.Tags, config: cfg.Tags, serverMade: true},
 	}
-	return v.ValueInt64()
+	operation := "update"
+	if create {
+		operation = "create"
+	}
+	for _, value := range values {
+		if (!create && value.name == "disk_id") || !value.value.IsUnknown() {
+			continue
+		}
+		omitted := create || value.name == "labels" || value.name == "tags"
+		if omitted && value.config.IsNull() && (value.serverMade || fork && value.inherits) {
+			continue
+		}
+		diags.AddAttributeError(path.Root(value.name), "Unresolved "+operation+" value",
+			value.name+" must be known before "+operation+"; no machine RPC was sent.")
+	}
+}
+
+func resolvedStringList(ctx context.Context, list types.List, where path.Path, diags *diag.Diagnostics) []string {
+	if list.IsNull() || list.IsUnknown() {
+		return nil
+	}
+	for i, value := range list.Elements() {
+		item, ok := value.(types.String)
+		if !ok || item.IsNull() || item.IsUnknown() {
+			diags.AddAttributeError(where.AtListIndex(i), "Unresolved list value", "Every list element must be known and non-null before a machine RPC.")
+		}
+	}
+	return listStrings(ctx, list, diags)
 }
 
 func environmentEmpty(e client.MachineEnvironment) bool {
 	return len(e.Env) == 0 && len(e.EnvFrom) == 0 && len(e.Files) == 0
+}
+
+// validateResolvedEnvironment catches an env/env_secret key collision that was
+// unknown during validation and has resolved by apply, before any RPC.
+func validateResolvedEnvironment(plan machineModel, diags *diag.Diagnostics) {
+	if plan.Env.IsNull() || plan.Env.IsUnknown() || plan.EnvSecret.IsNull() || plan.EnvSecret.IsUnknown() {
+		return
+	}
+	for name := range plan.Env.Elements() {
+		if _, ok := plan.EnvSecret.Elements()[name]; ok {
+			diags.AddAttributeError(path.Root("env_secret"), "Duplicate environment variable",
+				fmt.Sprintf("%q is set in both env and env_secret; set it in one or the other.", name))
+		}
+	}
 }
 
 func parseSecretRef(ref string) (client.SecretRef, error) {
@@ -642,75 +1043,126 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 	var cfg machineModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
-	if !resp.Diagnostics.HasError() {
-		plan = egressAtApply(ctx, plan, cfg, &resp.Diagnostics)
-	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
+	validateResolvedEnvironment(plan, &resp.Diagnostics)
+	validateResolvedBootSource(plan, &resp.Diagnostics)
+	validateResolvedCreateRequest(plan, cfg, &resp.Diagnostics)
+	validateNonOCICreate(plan, env, &resp.Diagnostics)
+	validateMachineCeilings(plan, &resp.Diagnostics)
+	nonOCI := !emptyString(plan.PointID) || plan.Kind.ValueString() == "efi"
 	spec := client.MachineSpec{
 		Start: client.MachineStart{
 			DiskID:  plan.DiskID.ValueString(),
 			PointID: plan.PointID.ValueString(),
 			EFI:     plan.Kind.ValueString() == "efi",
 		},
-		CPUs:        uint32(createSize(plan.CPUs, 1)),
-		MemoryBytes: uint64(createSize(plan.MemoryBytes, 1<<30)),
+		CPUs:        uint32(plan.CPUs.ValueInt64()),
+		MemoryBytes: uint64(plan.MemoryBytes.ValueInt64()),
 		MaxCPUs:     uint32(plan.MaxCPUs.ValueInt64()),
 		MaxMemory:   uint64(plan.MaxMemory.ValueInt64()),
-		Command:     listStrings(ctx, plan.Command, &resp.Diagnostics),
-		Args:        listStrings(ctx, plan.Args, &resp.Diagnostics),
+		Command:     resolvedStringList(ctx, plan.Command, path.Root("command"), &resp.Diagnostics),
+		Args:        resolvedStringList(ctx, plan.Args, path.Root("args"), &resp.Diagnostics),
 		NetworkID:   plan.NetworkID.ValueString(),
 		Egress:      egressFromModel(ctx, plan.EgressAll, plan.EgressRules, &resp.Diagnostics),
 		Described:   plan.toClient(ctx, &resp.Diagnostics),
 	}
+	// Only a direct OCI create carries Inside. An OCI point fork uses the
+	// follow-up environment RPC because FromPoint has no Inside field.
+	if !nonOCI && !environmentEmpty(env) {
+		spec.Environment = &env
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
+	// Conversion and resolved validation must all finish before even the
+	// fork's point lookup; invalid input causes no client RPC at all.
+	validateForkCreate(ctx, cfg, plan, env, r.client, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// A machine reads its environment when it starts. When there is an
-	// environment to set (secret variables, store-wide variables, secret
-	// files), create it stopped, set the environment, then start it, so the
-	// first boot already sees it.
-	haveEnv := !environmentEmpty(env)
-	startRunning := plan.Running.ValueBool() && !haveEnv
-	m, err := r.client.CreateMachine(ctx, spec, startRunning)
-	if m != nil && err == nil && haveEnv {
-		m, err = r.applyCreateEnvironment(ctx, m.ID, env, plan.Running.ValueBool())
-	} else if m != nil && err == nil && !plan.Running.ValueBool() {
-		// The cluster creates every machine wanted running; a plan that wants
-		// it stopped has to stop it once it exists.
-		m, err = r.client.StopMachine(ctx, m.ID, true)
+	// FromEfi and FromPoint have no Inside field. OCI already received the
+	// full environment above; other boot kinds retain the stop/set/start path.
+	// A post-create stop must wait for the initial start to settle first.
+	fork := !emptyString(plan.PointID)
+	postCreateEnv := fork && !environmentEmpty(env)
+	runningCreate := !postCreateEnv && plan.Running.ValueBool()
+	m, err := r.client.CreateMachine(ctx, spec, runningCreate)
+	environmentConfirmed := !fork || environmentEmpty(env)
+	if m != nil && err == nil && (postCreateEnv || !plan.Running.ValueBool()) {
+		var confirmed bool
+		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv)
+		environmentConfirmed = confirmed
 	}
 	if m != nil {
-		resp.Diagnostics.Append(resp.State.Set(ctx, machineState(ctx, m, &plan, nil))...)
+		// Preserve desired state on success. On a failed fork create, retain
+		// the immutable identity from the request even if the API has already
+		// cleared FromPoint, but record only confirmed inside values.
+		out := machineState(ctx, m, &plan, nil)
+		if err != nil && fork && !environmentConfirmed {
+			out.DiskID, out.PointID = plan.DiskID, plan.PointID
+			// A fork inherits its point's captured Inside. Before the requested
+			// environment is confirmed, neither inherited nor returned values are
+			// evidence of user configuration; command/args would force replacement.
+			out.Command = types.ListNull(types.StringType)
+			out.Args = types.ListNull(types.StringType)
+			out.Env = types.MapNull(types.StringType)
+			out.EnvSecret = types.MapNull(types.StringType)
+			out.EnvFrom = types.ListNull(types.StringType)
+			out.SecretFiles = types.ListNull(secretFileObjectType())
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Create machine failed", err.Error())
 	}
 }
 
-// applyCreateEnvironment gives a just-created machine its environment so its
-// first start already sees it. The cluster makes a machine create start it,
-// and a machine reads its environment only when it starts, so: stop the
-// machine, set the environment while it is stopped, and start it again if it
-// should be running. A machine left not-running keeps the environment and
-// reads it the next time it starts.
-func (r *machineResource) applyCreateEnvironment(ctx context.Context, id string, env client.MachineEnvironment, running bool) (*client.Machine, error) {
-	if _, err := r.client.StopMachine(ctx, id, true); err != nil {
-		return nil, err
+// applyCreateEnvironment retains the created machine on every later failure so
+// the provider can record its ID. A point fork has no Inside in its start
+// message, so its environment uses stop/set/start. The initial start must settle
+// before Stop; the cluster refuses a second phase move while one is in progress.
+func (r *machineResource) applyCreateEnvironment(ctx context.Context, created *client.Machine, env client.MachineEnvironment, running, setEnvironment bool) (*client.Machine, bool, error) {
+	m := created
+	confirmed := !setEnvironment
+	if !phaseSettled(m) && m.WantedPhase != "" {
+		next, err := r.client.WaitMachinePhase(ctx, m.ID, m.WantedPhase)
+		if next != nil {
+			m = next
+		}
+		if err != nil {
+			return m, confirmed, err
+		}
 	}
-	m, err := r.client.SetMachineEnvironment(ctx, id, env)
+	next, err := r.client.StopMachine(ctx, m.ID, true)
+	if next != nil {
+		m = next
+	}
 	if err != nil {
-		return nil, err
+		return m, confirmed, err
+	}
+	if setEnvironment {
+		next, err = r.client.SetMachineEnvironment(ctx, m.ID, env)
+		if err == nil {
+			confirmed = true
+		}
+		if next != nil {
+			m = next
+		}
+		if err != nil {
+			return m, confirmed, err
+		}
 	}
 	if !running {
-		return m, nil
+		return m, confirmed, nil
 	}
-	return r.client.StartMachine(ctx, id)
+	next, err = r.client.StartMachine(ctx, m.ID)
+	if next != nil {
+		m = next
+	}
+	return m, confirmed, err
 }
 
 func (r *machineResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -733,10 +1185,33 @@ func (r *machineResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Read machine failed", err.Error())
 		return
 	}
+	// On the first read after import, machineState has not run yet, so use the
+	// API's origin directly. Later reads retain point_id even after the API
+	// clears from. A hibernated machine's from names its memory snapshot, not
+	// a fork origin, and reads as none.
+	pointID := state.PointID.ValueString()
+	if emptyString(state.PointID) {
+		pointID = originOf(m)
+	}
 	out := machineState(ctx, m, &state, says)
 	// A read reports what the cluster says the machine runs now, so an
-	// out-of-band change to its environment shows as drift.
-	insideInto(ctx, &out, m.Inside, says, &state)
+	// out-of-band change to its environment shows as drift. A fork also
+	// inherits the point's captured Inside; exact matches to that baseline are
+	// omitted along with the image's, or inherited values look configured.
+	var inherited *client.Inside
+	if pointID != "" {
+		point, pointErr := r.client.GetPoint(ctx, pointID)
+		if pointErr != nil {
+			resp.Diagnostics.AddWarning("Read fork point failed",
+				"Keeping prior inside state because the captured point baseline could not be read: "+pointErr.Error())
+			resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+			return
+		}
+		if point != nil {
+			inherited = point.Inside
+		}
+	}
+	insideIntoFork(ctx, &out, m.Inside, says, inherited, &state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 }
 
@@ -779,10 +1254,57 @@ func phaseChange(running bool, m *client.Machine, resize bool) string {
 			return "start"
 		}
 	}
+	if !running && !resize && (m.Phase == "paused" || m.Phase == "hibernated") && m.WantedPhase == m.Phase {
+		// running=false means "not actively running", not "destroy suspend
+		// state". An unrelated update must not stop a settled suspended machine.
+		return ""
+	}
 	if !running && m.WantedPhase != "stopped" {
 		return "stop"
 	}
 	return ""
+}
+
+// restorePhase puts back a settled non-running phase that Update temporarily
+// left for a resize. A failed phase RPC may have been accepted before its
+// response was lost, so never issue a competing transition without a fresh
+// read. The caller retains the last-known object when the phase is uncertain.
+func (r *machineResource) restorePhase(ctx context.Context, id, phase string, current *client.Machine) (*client.Machine, error) {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	fresh, err := r.client.GetMachine(rollbackCtx, id)
+	if err != nil {
+		return current, fmt.Errorf("cannot confirm current phase before restoring %s: %w", phase, err)
+	}
+	if fresh == nil {
+		return current, fmt.Errorf("cannot confirm current phase before restoring %s: empty response", phase)
+	}
+	if phaseSettled(fresh) && fresh.Phase == phase {
+		return fresh, nil
+	}
+	if !phaseSettled(fresh) {
+		return fresh, fmt.Errorf("phase is unconfirmed: machine is still moving to %s; no competing restoration RPC was sent", fresh.WantedPhase)
+	}
+	// The settled phase is not the one Update started from. Restoration is only
+	// valid from running, where the cluster accepts these transitions.
+	if fresh.Phase != "running" {
+		return fresh, fmt.Errorf("phase is unconfirmed: machine settled at %s instead of running; no competing restoration RPC was sent", fresh.Phase)
+	}
+	var restored *client.Machine
+	switch phase {
+	case "stopped":
+		restored, err = r.client.StopMachine(rollbackCtx, id, false)
+	case "paused":
+		restored, err = r.client.PauseMachine(rollbackCtx, id)
+	case "hibernated":
+		restored, err = r.client.HibernateMachine(rollbackCtx, id)
+	default:
+		return fresh, fmt.Errorf("cannot restore unsupported phase %q", phase)
+	}
+	if restored != nil {
+		return restored, err
+	}
+	return fresh, err
 }
 
 func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -799,116 +1321,203 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 		// unknown at plan is the one the configuration resolved to.
 		plan = egressAtApply(ctx, plan, cfg, &resp.Diagnostics)
 	}
+	if !resp.Diagnostics.HasError() {
+		validateResolvedMachineValues(plan, cfg, false, &resp.Diagnostics)
+		machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
+		validateResolvedEnvironment(plan, &resp.Diagnostics)
+		resolvedStringList(ctx, plan.Command, path.Root("command"), &resp.Diagnostics)
+		resolvedStringList(ctx, plan.Args, path.Root("args"), &resp.Diagnostics)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	validateImmutableMachineSource(state, plan, &resp.Diagnostics)
+	validateResizeCeilings(plan, state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	id := plan.ID.ValueString()
-	m, err := r.client.UpdateMachine(ctx, id, plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	egress := egressFromModel(ctx, plan.EgressAll, plan.EgressRules, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	m, err := r.client.UpdateMachine(ctx, id, described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update machine failed", err.Error())
 		return
 	}
-	// Whether the machine already ran when this update found it. One that did
-	// not and runs after the settle below was brought up by this update, so a
-	// resize that then fails has to put it back when the plan wants it stopped.
-	runningBefore := m.Phase == "running"
+	if m == nil {
+		resp.Diagnostics.AddError("Update machine failed", "the cluster returned no machine")
+		return
+	}
+	// Once the first mutation succeeds, every later error must leave the last
+	// confirmed remote object in state. Prior state supplies unapplied desired
+	// fields; m supplies only what the cluster actually confirmed.
+	fail := func(summary string, err error) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, machineState(ctx, m, &state, nil))...)
+		resp.Diagnostics.AddError(summary, err.Error())
+	}
+	// Capture the original phase before waiting for an in-flight transition.
+	// If that transition settles at running, Update still temporarily left the
+	// original non-running phase and must restore it after a resize.
+	originalPhase := m.Phase
 	// A machine still moving to its wanted phase (a start or stop that has not
 	// finished) refuses a second move or a resize, so let it arrive first: the
 	// plan is then applied from the phase it actually reached.
 	if !phaseSettled(m) {
-		if m, err = r.client.WaitMachinePhase(ctx, id, m.WantedPhase); err != nil {
-			resp.Diagnostics.AddError("Wait for machine phase failed", err.Error())
+		next, waitErr := r.client.WaitMachinePhase(ctx, id, m.WantedPhase)
+		if next != nil {
+			m = next
+		}
+		if waitErr != nil {
+			fail("Wait for machine phase failed", waitErr)
 			return
 		}
 	}
 	resize := plan.CPUs.ValueInt64() != state.CPUs.ValueInt64() ||
 		plan.MemoryBytes.ValueInt64() != state.MemoryBytes.ValueInt64()
+	// Restore the phase Update temporarily leaves for a resize. If an in-flight
+	// transition settles at running, its original phase is still the one to
+	// restore; if it settles anywhere else, that settled phase is the target.
+	// A desired running machine never needs restoration.
+	restoreTo := ""
+	if resize && !plan.Running.ValueBool() {
+		if m.Phase == "running" {
+			restoreTo = originalPhase
+		} else {
+			restoreTo = m.Phase
+		}
+		if restoreTo == "running" {
+			restoreTo = ""
+		}
+	}
 	// The cluster resizes a running machine only. One that already runs is
 	// resized before any stop, so a plan that stops it keeps that order; any
 	// other phase is brought up first and stopped again after the resize.
 	if resize && m.Phase == "running" {
-		if m, err = r.client.ResizeMachine(ctx, id,
-			uint32(plan.CPUs.ValueInt64()), uint64(plan.MemoryBytes.ValueInt64())); err != nil {
-			if !runningBefore && !plan.Running.ValueBool() {
-				// The settle brought it up for the resize: put it back, or a
-				// failed apply would leave it running with state saying stopped.
-				if _, stopErr := r.client.StopMachine(ctx, id, false); stopErr != nil {
-					resp.Diagnostics.AddError("Resize machine failed",
-						err.Error()+"; putting the machine back to stopped failed: "+stopErr.Error())
+		next, resizeErr := r.client.ResizeMachine(ctx, id,
+			uint32(plan.CPUs.ValueInt64()), uint64(plan.MemoryBytes.ValueInt64()))
+		if next != nil {
+			m = next
+		}
+		if resizeErr != nil {
+			if restoreTo != "" && !plan.Running.ValueBool() {
+				restored, restoreErr := r.restorePhase(ctx, id, restoreTo, m)
+				if restored != nil {
+					m = restored
+				}
+				if restoreErr != nil {
+					fail("Resize machine failed", fmt.Errorf("%w; restoring phase %s was not completed: %v", resizeErr, restoreTo, restoreErr))
 					return
 				}
 			}
-			resp.Diagnostics.AddError("Resize machine failed", err.Error())
+			fail("Resize machine failed", resizeErr)
 			return
 		}
 		resize = false
+		if restoreTo != "" {
+			restored, restoreErr := r.restorePhase(ctx, id, restoreTo, m)
+			if restored != nil {
+				m = restored
+			}
+			if restoreErr != nil {
+				fail("Restore machine phase failed", fmt.Errorf("restoring phase %s was not completed: %w", restoreTo, restoreErr))
+				return
+			}
+		}
 	}
 	change := phaseChange(plan.Running.ValueBool(), m, resize)
+	var phaseErr error
 	switch change {
 	case "start":
-		if m, err = r.client.StartMachine(ctx, id); err != nil {
-			resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-			return
+		var next *client.Machine
+		next, phaseErr = r.client.StartMachine(ctx, id)
+		if next != nil {
+			m = next
 		}
 	case "resume":
-		if m, err = r.client.ResumeMachine(ctx, id); err != nil {
-			resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-			return
+		var next *client.Machine
+		next, phaseErr = r.client.ResumeMachine(ctx, id)
+		if next != nil {
+			m = next
 		}
 	case "wake":
-		if m, err = r.client.WakeMachine(ctx, id); err != nil {
-			resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-			return
+		var next *client.Machine
+		next, phaseErr = r.client.WakeMachine(ctx, id)
+		if next != nil {
+			m = next
 		}
 	case "stop":
-		if m, err = r.client.StopMachine(ctx, id, false); err != nil {
-			resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-			return
+		var next *client.Machine
+		next, phaseErr = r.client.StopMachine(ctx, id, false)
+		if next != nil {
+			m = next
 		}
 	default:
 		// A machine already wanted in its target phase is only waited for:
 		// starting one that is starting, or stopping one that is stopping, is
 		// refused as WrongPhase.
+		waitFor := ""
 		if plan.Running.ValueBool() && m.Phase != "running" {
-			if m, err = r.client.WaitMachinePhase(ctx, id, "running"); err != nil {
-				resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-				return
+			waitFor = "running"
+		} else if !plan.Running.ValueBool() && m.Phase != "stopped" &&
+			m.Phase != "paused" && m.Phase != "hibernated" {
+			waitFor = "stopped"
+		}
+		if waitFor != "" {
+			next, waitErr := r.client.WaitMachinePhase(ctx, id, waitFor)
+			if next != nil {
+				m = next
 			}
-		} else if !plan.Running.ValueBool() && m.Phase != "stopped" {
-			if m, err = r.client.WaitMachinePhase(ctx, id, "stopped"); err != nil {
-				resp.Diagnostics.AddError("Change machine phase failed", err.Error())
-				return
-			}
+			phaseErr = waitErr
 		}
 	}
+	if phaseErr != nil {
+		// The RPC may have been accepted before its response or wait failed.
+		// A competing restoration could be refused or undo a newer transition;
+		// retain the best-known object and leave reconciliation to a fresh read.
+		fail("Change machine phase failed", fmt.Errorf("%w; current phase is unconfirmed and no restoration RPC was sent", phaseErr))
+		return
+	}
 	if resize {
-		if m, err = r.client.ResizeMachine(ctx, id,
-			uint32(plan.CPUs.ValueInt64()), uint64(plan.MemoryBytes.ValueInt64())); err != nil {
-			if !plan.Running.ValueBool() {
-				// It was brought up only for the resize: put it back, or a
-				// failed apply would leave it running with state saying stopped.
-				// A rollback that fails is reported too, because that is
-				// exactly the state the machine is then left in.
-				if _, stopErr := r.client.StopMachine(ctx, id, false); stopErr != nil {
-					resp.Diagnostics.AddError("Resize machine failed",
-						err.Error()+"; putting the machine back to stopped failed: "+stopErr.Error())
+		next, resizeErr := r.client.ResizeMachine(ctx, id,
+			uint32(plan.CPUs.ValueInt64()), uint64(plan.MemoryBytes.ValueInt64()))
+		if next != nil {
+			m = next
+		}
+		if resizeErr != nil {
+			if restoreTo != "" && !plan.Running.ValueBool() {
+				restored, restoreErr := r.restorePhase(ctx, id, restoreTo, m)
+				if restored != nil {
+					m = restored
+				}
+				if restoreErr != nil {
+					fail("Resize machine failed", fmt.Errorf("%w; restoring phase %s was not completed: %v", resizeErr, restoreTo, restoreErr))
 					return
 				}
 			}
-			resp.Diagnostics.AddError("Resize machine failed", err.Error())
+			fail("Resize machine failed", resizeErr)
 			return
 		}
-		if !plan.Running.ValueBool() {
-			if m, err = r.client.StopMachine(ctx, id, false); err != nil {
-				resp.Diagnostics.AddError("Change machine phase failed", err.Error())
+		if restoreTo != "" && !plan.Running.ValueBool() {
+			restored, restoreErr := r.restorePhase(ctx, id, restoreTo, m)
+			if restored != nil {
+				m = restored
+			}
+			if restoreErr != nil {
+				fail("Restore machine phase failed", fmt.Errorf("restoring phase %s was not completed: %w", restoreTo, restoreErr))
 				return
 			}
 		}
 	}
 	if egressChanged(plan, m) {
-		m, err = r.client.SetMachineEgress(ctx, id, "net0", egressFromModel(ctx, plan.EgressAll, plan.EgressRules, &resp.Diagnostics))
-		if err != nil {
-			resp.Diagnostics.AddError("Set machine egress failed", err.Error())
+		next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
+		if next != nil {
+			m = next
+		}
+		if egressErr != nil {
+			fail("Set machine egress failed", egressErr)
 			return
 		}
 	}

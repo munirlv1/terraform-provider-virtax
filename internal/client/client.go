@@ -62,9 +62,10 @@ type Disk struct {
 }
 
 // ImageSays is what the OCI image a disk holds declares its machine should
-// run and read: command, args, and environment. It is nil when the disk holds
-// no image the cluster has inspected. The cluster never reports which of
-// these the configuration overrode; callers compare with Inside to tell.
+// run and read: command, args, and environment. toDisk always sets it; an
+// image the cluster has not inspected (or an EFI disk) yields empty fields,
+// not a nil pointer. The cluster never reports which of these the
+// configuration overrode; callers compare with Inside to tell.
 type ImageSays struct {
 	Command []string
 	Args    []string
@@ -124,8 +125,9 @@ type Inside struct {
 	Files   []SecretFile
 }
 
-// Egress is what a net device may send out. A nil *Egress means the API
-// said nothing, which workers treat as everything.
+// Egress is what a net device may send out. A nil *Egress on read-back is the
+// server's legacy Egress::Unsaid; the provider maps that stored policy to no
+// egress. This is distinct from omitting a policy when creating a device.
 type Egress struct {
 	Everything *bool
 	Rules      []EgressRule
@@ -164,8 +166,8 @@ type MachineStart struct {
 // its size and growth ceilings, its command/args/environment, its optional net
 // device and egress policy, an optional worker pin, and its description.
 // MaxCPUs and MaxMemory of 0 let the machine grow no further than CPUs and
-// MemoryBytes. A nil Egress means no policy is set, which workers treat as
-// everything allowed out.
+// MemoryBytes. A nil Egress on create supplies no policy; the cluster's
+// default for a new device applies. Read-back nil has legacy semantics instead.
 type MachineSpec struct {
 	Start       MachineStart
 	CPUs        uint32
@@ -175,8 +177,12 @@ type MachineSpec struct {
 	Command     []string
 	Args        []string
 	Env         map[string]string
+	// Environment is the full inside environment (literal and secret
+	// variables, store-wide variables, secret files) sent in a direct OCI
+	// create request. Secret references, not values, travel here.
+	Environment *MachineEnvironment
 	NetworkID   string  // optional net device on this network
-	Egress      *Egress // optional egress policy for net0; nil means everything
+	Egress      *Egress // optional create-time policy for net0; nil uses the cluster default
 	On          string  // optional worker pin
 	Described   Described
 }
@@ -215,14 +221,18 @@ type HostSpec struct {
 }
 
 type Point struct {
-	ID     string
-	Of     string // machine it was captured from
-	Name   string
-	Labels map[string]string
-	Tags   []string
-	Ready  bool
-	Failed string
-	Pinned bool // the cluster is keeping it on workers
+	ID          string
+	Of          string // machine it was captured from
+	Name        string
+	Labels      map[string]string
+	Tags        []string
+	Ready       bool
+	Failed      string
+	Pinned      bool // the cluster is keeping it on workers
+	Kind        string
+	CPUs        uint32
+	MemoryBytes uint64
+	Inside      *Inside // captured configuration inherited by a fork
 	// Disks is the point's own disks by device name ("boot" first in the
 	// API's answer): frozen copies no machine writes, from which a fork's
 	// blocks are copied. From 0.1.22 a fork's block must descend from the
@@ -359,6 +369,8 @@ type Client interface {
 	WaitMachinePhase(ctx context.Context, id, phase string) (*Machine, error)
 	StartMachine(ctx context.Context, id string) (*Machine, error)
 	StopMachine(ctx context.Context, id string, force bool) (*Machine, error)
+	PauseMachine(ctx context.Context, id string) (*Machine, error)
+	HibernateMachine(ctx context.Context, id string) (*Machine, error)
 	ResumeMachine(ctx context.Context, id string) (*Machine, error)
 	WakeMachine(ctx context.Context, id string) (*Machine, error)
 	RemoveMachine(ctx context.Context, id string) error

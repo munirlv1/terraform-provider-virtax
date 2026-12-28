@@ -51,8 +51,8 @@ resource "virtax_point" "before_upgrade" {
   machine_id = virtax_machine.web.id
 }
 
-# A fork boots from the point: same nginx, same address on its own network,
-# captured before the "upgrade" carried on. Copy the point's own (frozen)
+# A fork boots from the point on the same shared network: same nginx and
+# captured state, with its own address. Copy the point's own (frozen)
 # boot disk first: from 0.1.22 a fork only takes a boot disk that descends
 # from the point's disk, and a copy of the machine's live disk carries
 # writes the capture does not hold.

@@ -37,7 +37,7 @@ func TestDialTarget(t *testing.T) {
 	}
 }
 
-// M2: a present-but-empty collection reaches the server, so labels = {} and
+// A present-but-empty collection reaches the server, so labels = {} and
 // tags = [] clear; a nil one leaves the cluster's value alone.
 func TestDescribedEmptyCollections(t *testing.T) {
 	d := described(Described{Labels: map[string]string{}, Tags: []string{}})

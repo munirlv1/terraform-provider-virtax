@@ -117,7 +117,7 @@ func runUpdate(t *testing.T, r resource.Resource, sch schema.Schema, st tfsdk.St
 		Plan:   tfsdk.Plan{Schema: sch, Raw: plan},
 		State:  st,
 	}
-	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: plan}}
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: st.Raw}}
 	r.Update(context.Background(), req, resp)
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("update: %s", resp.Diagnostics)

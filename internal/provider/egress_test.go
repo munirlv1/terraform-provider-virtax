@@ -152,7 +152,7 @@ func TestEgressStateRoundTrip(t *testing.T) {
 	}
 }
 
-// Section 2.3: an explicitly empty ports list is kept when the API reports
+// An explicitly empty ports list is kept when the API reports
 // none, so it does not plan a replacement on every apply.
 func TestEgressRulesKeepEmptyPorts(t *testing.T) {
 	ctx := context.Background()
@@ -202,7 +202,7 @@ func TestValidateEgressConfig(t *testing.T) {
 	}
 }
 
-// Section 2.1: a non-null empty rules list is not "no rules", and Terraform
+// A non-null empty rules list is not "no rules", and Terraform
 // will not let the provider plan null for a configured value, so it is
 // rejected at validate with the omission that does mean no rules.
 func TestValidateEgressRejectsEmptyRules(t *testing.T) {
@@ -230,7 +230,7 @@ func TestValidateEgressRejectsEmptyRules(t *testing.T) {
 	}
 }
 
-// Section 2.1: a configured value that is unknown at plan stays unknown there,
+// A configured value that is unknown at plan stays unknown there,
 // so the policy the configuration resolved to is read at apply, and the checks
 // that could not run at plan run on the resolved value.
 func TestEgressAtApply(t *testing.T) {

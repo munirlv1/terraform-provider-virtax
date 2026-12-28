@@ -8,6 +8,7 @@ resource "virtax_machine" "web" {
 }
 
 resource "virtax_public_port" "http" {
+  name        = "web"
   range       = "ports"
   protocol    = "tcp"
   machine_id  = virtax_machine.web.id

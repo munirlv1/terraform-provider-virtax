@@ -54,13 +54,16 @@ func (c *grpcClient) CreateDisk(ctx context.Context, src DiskSource, d Described
 	}
 	// The create answer is a disk that is not ready yet; Ready holds
 	// the call open until it is, or failed says why it never will be.
+	// Keep the created disk on a readiness error so the provider can
+	// still record its ID in state and destroy can clean it up.
+	created := toDisk(disk)
 	waitCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
 	ready, err := call(waitCtx, func() (*machinepb.Disk, error) {
 		return c.disks.Ready(waitCtx, &diskpb.ReadyRequest{Disk: disk.GetId()})
 	})
 	if err != nil {
-		return nil, wrap("wait for disk ready", err)
+		return created, wrap("wait for disk ready", err)
 	}
 	out := toDisk(ready)
 	if out.Failed != "" {

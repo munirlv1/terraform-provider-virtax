@@ -2,9 +2,10 @@
 
 Captures a point of a running nginx machine, copies the point's boot disk, and
 starts a second machine from that point. The second machine resumes from the
-captured state (same nginx process and environment) with a new address.
+captured state (same nginx process and environment) on the same shared network.
 
 ```sh
+terraform init   # not needed with dev_overrides (see the main README)
 terraform apply
 vx machine list
 vx machine exec "$(terraform output -raw fork_id)" -- hostname

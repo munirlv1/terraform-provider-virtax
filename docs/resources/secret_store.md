@@ -18,7 +18,7 @@ reports only `secret_names`.
 resource "virtax_secret_store" "app" {
   name = "app"
   secrets = {
-    DB_PASSWORD = var.db_password   # Sensitive; never appears in plan output
+    DB_PASSWORD = var.db_password   # Sensitive; hidden in normal CLI rendering
     API_KEY     = var.api_key
   }
 }
@@ -28,9 +28,11 @@ resource "virtax_secret_store" "app" {
 
 ### Required
 
-- `secrets` (Map of String, Sensitive) Secret name to value. Written with
-  `Secret/SetAll`, so exactly these secrets are kept and any other is removed.
-  A name starts with a letter or `_`, then letters, digits, `_`, `.` and `-`.
+- `secrets` (Map of String, Sensitive) Secret name to value. Creation sends the
+  initial map with `Secret/CreateStore`; updates use `Secret/SetAll`, so exactly
+  these names are kept and any other is removed. Refresh detects membership
+  changes only, not value-only rotation with unchanged names. A name starts
+  with a letter or `_`, then letters, digits, `_`, `.` and `-`.
 
 ### Optional
 
@@ -46,7 +48,8 @@ resource "virtax_secret_store" "app" {
 ## Notes
 
 Values are write-only. Terraform keeps them in state (encrypt the state at
-rest); the provider never prints them. Changing the map re-sets the store.
+rest). `Sensitive` controls Terraform's normal rendering; it does not sanitize
+arbitrary server errors or debug logs. Changing the map re-sets the store.
 
 ## Import
 

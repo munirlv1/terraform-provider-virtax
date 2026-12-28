@@ -1,8 +1,11 @@
 name: CI
 
-# Build, vet and test the provider on every push and pull request. The tests
-# need no secrets and no cluster: resources run against an in-memory fake of
-# the control API (internal/provider/fake_cluster_test.go).
+# On pushes to main and pull requests, run formatting, build, vet, tests, lint,
+# govulncheck (non-blocking), the provider binary build, and fmt/init/validate
+# checks for example configurations. terraform init uses dev_overrides but may
+# still need network access through the direct fallback. Tests use an in-memory
+# fake of the control API (internal/provider/fake_cluster_test.go); example
+# validation applies no resources and needs no cluster credentials.
 on:
   push:
     branches: [main]
@@ -23,6 +26,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.9.8'
+          terraform_wrapper: false
 
       - name: Check formatting
         run: |
@@ -56,3 +65,26 @@ jobs:
 
       - name: Build the provider binary
         run: go build -o terraform-provider-virtax .
+
+      - name: Check example configurations
+        env:
+          TF_CLI_CONFIG_FILE: ${{ github.workspace }}/dev.tfrc
+        run: |
+          cat > dev.tfrc <<EOF
+          provider_installation {
+            dev_overrides { "munirlv1/virtax" = "$PWD" }
+            direct {}
+          }
+          EOF
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          # demo, point-fork and web-server are self-contained stacks. host has
+          # its only host resource commented out, and provider contains only
+          # provider configuration; their checks cover active configuration only.
+          for example in demo point-fork web-server host provider; do
+            mkdir "$tmp/$example"
+            cp examples/"$example"/*.tf "$tmp/$example/"
+            terraform -chdir="$tmp/$example" fmt -check -diff
+            terraform -chdir="$tmp/$example" init -backend=false -input=false -no-color
+            terraform -chdir="$tmp/$example" validate -no-color
+          done

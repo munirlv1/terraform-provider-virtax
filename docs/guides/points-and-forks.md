@@ -10,9 +10,12 @@ description: |-
 A [point](../resources/point.md) is a capture of a machine: memory and disks
 marked together, ready to fork new machines from. A
 [fork](../resources/machine.md) is a machine made from a point — it carries on
-where the captured machine left off, memory included. This guide is the
-behaviour you need to plan around; it was verified against the provider and
-virtax 0.1.23 in December 2026.
+where the captured machine left off, memory included. This guide describes
+the behaviour you need to plan around. Its original verification against the
+provider and virtax 0.1.23 in December 2026 was author-reported; no logs or
+other artifacts are retained. The current tree was author-reported green
+on the full live acceptance suite on 2026-12-28 (all 26 scenarios,
+`ACCEPTANCE-OK`), including the fork-import adoption described below.
 
 ## Capture happens once, at create
 
@@ -51,7 +54,7 @@ resource "virtax_machine" "fork" {
   name       = "fork"
   point_id   = virtax_point.snap.id
   disk_id    = virtax_disk.fork_boot.id
-  network_id = virtax_network.demo.id
+  network_id = virtax_network.app.id
 }
 ```
 
@@ -62,12 +65,16 @@ holds — and 0.1.22+ rejects it for a fork anyway. A full runnable version is
 
 Fork facts worth knowing:
 
-- A fork ignores the machine's `cpus` / `memory_bytes`: it keeps the point's
-  size, and those attributes in state show the point's values.
-- A fork also keeps the point's `kind`.
+- A fork inherits omitted `cpus` / `memory_bytes` and `kind` from the point.
+  Explicit values must match the point or Create is rejected before mutation.
+- Environment on an OCI fork is applied after create with stop/set/start, so
+  there is no first-boot guarantee. EFI forks reject environment configuration.
 - The API clears a fork's origin once it has run, so importing a *running*
-  fork cannot recover `point_id` from the API; the provider adopts it from
-  configuration when present.
+  fork cannot recover `point_id` from the API. The configuration's `point_id`
+  for such a machine is its real origin and is adopted in place on the next
+  apply (a replacement would keep the fork's copied boot disk, which the
+  cluster then refuses to start the fork from). Changing `point_id` to a
+  different, known point still requires replacement.
 
 ## Pinning
 
@@ -79,4 +86,8 @@ architecture, so a fork starts without moving the point first. Toggling
 
 Forking copies are cheap; points hold memory. Destroy points you no longer
 fork from, and remember the fork machine itself is an ordinary
-`virtax_machine`: `running = false` stops it, `terraform destroy` removes it.
+`virtax_machine`: `running = false` stops a running fork, `terraform destroy`
+removes it. Paused or hibernated forks also read as `false`; their suspended
+phase is preserved by unrelated updates. A confirmed resize attempts to restore
+it after a fresh read; an ambiguous phase failure instead retains last-known
+state without a competing restoration RPC.

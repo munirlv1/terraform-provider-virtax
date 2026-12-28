@@ -1,9 +1,15 @@
 #!/bin/bash
 # End-to-end live acceptance against a running virtax cluster: the demo stack,
-# then one scenario per behaviour the provider fixes or guards. Every scenario ends with a clean plan and a destroy, and a failed one is
-# destroyed on the way out, so the cluster is left as it was found.
+# then one scenario per behaviour the provider fixes or guards. Most scenarios
+# end with a clean plan and a destroy; a few are validate-only or
+# expected-failure checks (empty-egress, validate, non-oci-create,
+# egress-unknown-empty, and tls when it cannot run). Cleanup is attempted on
+# exit; failures are reported and the temp state is preserved for inspection.
+# The final inventory check prints cluster-wide totals and checks leftover
+# acc-*-named objects plus exact IDs saved from unnamed/fixed-name fixtures.
+# Inventory/vx/jq failures also fail the final check.
 # Requires VIRTAX_API and VIRTAX_API_KEY (or ../cluster.env), terraform, vx,
-# jq, openssl and python3, and TF_CLI_CONFIG_FILE pointing at a dev_overrides
+# jq, openssl, python3 and ssh-keygen, and TF_CLI_CONFIG_FILE pointing at a dev_overrides
 # config for this provider.
 set -euo pipefail
 
@@ -27,64 +33,349 @@ TMP=$(mktemp -d)
 PROXY_PID=""
 GATEWAY_ID=""
 SCENARIO_DIR=""
-# A resource taken out of state for an import test can only be cleaned up by
-# its ID if the import then fails: the trap has no state to destroy it from.
-# Scenarios record those IDs with forget before they remove them from state.
+TLS_SKIPPED=0
+FINAL_REPORTED=0
+TRACKED_IDS=()
+# Exact IDs for objects removed from state for an import or replacement. They
+# are fallback cleanup targets only; successful imports and destroys retire them.
 FORGET=()
-forget() { FORGET+=("$1 $2"); }
+require_id() {
+  local kind=$1 id=$2
+  [ -n "$kind" ] && [ -n "$id" ] && [ "$id" != "null" ] || {
+    echo "invalid $kind ID '$id'" >&2
+    return 1
+  }
+  if [ "$kind" = "ssh-key" ]; then
+    case "$id" in
+      *"|"*"|"*) echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2; return 1 ;;
+      *"|"*) ;;
+      *) echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2; return 1 ;;
+    esac
+    [ -n "${id%%|*}" ] && [ -n "${id#*|}" ] &&
+      [ "${id%%|*}" != "null" ] && [ "${id#*|}" != "null" ] || {
+      echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2
+      return 1
+    }
+  fi
+}
+forget() {
+  local pair="$1|$2" existing
+  require_id "$1" "$2" || return 1
+  for existing in ${FORGET[@]+"${FORGET[@]}"}; do
+    [ "$existing" = "$pair" ] && return 0
+  done
+  FORGET+=("$pair")
+}
+forgot() {
+  local pair="$1|$2" existing
+  local kept=()
+  require_id "$1" "$2" || return 1
+  for existing in ${FORGET[@]+"${FORGET[@]}"}; do
+    [ "$existing" = "$pair" ] || kept+=("$existing")
+  done
+  FORGET=(${kept[@]+"${kept[@]}"})
+}
+# id_present returns 0 for present, 1 for absent, and 2 when the inventory
+# cannot be read. Checking first makes fallback cleanup idempotent after a
+# successful Terraform destroy.
+id_present() {
+  local kind=$1 id=$2 inventory collection rc left
+  require_id "$kind" "$id" || return 2
+  case "$kind" in
+    "secret store")
+      inventory=$("$VX" secret store list --json) || return 2
+      collection=stores
+      ;;
+    "registry-credential")
+      inventory=$("$VX" registry-credential list --json) || return 2
+      collection=credentials
+      ;;
+    ssh-key)
+      inventory=$("$VX" gateway list --json) || return 2
+      collection=gateways
+      ;;
+    *)
+      inventory=$("$VX" "$kind" list --json) || return 2
+      collection="${kind}s"
+      ;;
+  esac
+  if [ "$kind" = "ssh-key" ]; then
+    local gateway=${id%%|*} key=${id#*|}
+    require_id gateway "$gateway" || return 2
+    require_id key "$key" || return 2
+    rc=0
+    left=$(printf '%s' "$inventory" | jq -er --arg gateway "$gateway" --arg id "$key" '
+      if (.gateways | type) != "array" then error else
+        [.gateways[] | select(.id == $gateway)] as $matches
+        | if ($matches | length) == 0 then 0
+          elif ($matches | length) == 1 and (($matches[0].keys // null) == null) then 0
+          elif ($matches | length) == 1 and ($matches[0].keys | type) == "array"
+          then [$matches[0].keys[] | select(.id == $id)] | length
+          else error end
+      end') || rc=$?
+    [ "$rc" -eq 0 ] || return 2
+    [ "$left" -eq 0 ] && return 1
+    [ "$left" -gt 0 ] && return 0
+    return 2
+  fi
+  printf '%s' "$inventory" | jq -e --arg id "$id" --arg collection "$collection" \
+    '(.[$collection] | type == "array") and any(.[$collection][]; .id == $id)' >/dev/null || {
+      rc=$?
+      [ "$rc" -eq 1 ] || return 2
+      if ! printf '%s' "$inventory" | jq -e --arg collection "$collection" \
+        '.[$collection] | type == "array"' >/dev/null; then
+        return 2
+      fi
+      return 1
+    }
+}
+
+remove_fallback() {
+  local kind=$1 id=$2 rc
+  require_id "$kind" "$id" || return 1
+  if id_present "$kind" "$id"; then
+    case "$kind" in
+      machine)
+        # Stop is best effort; remove is the operation that confirms cleanup.
+        "$VX" machine stop "$id" --force --wait >/dev/null 2>&1 || true
+        if ! "$VX" machine remove "$id" >/dev/null 2>&1; then
+          echo "cleanup: machine remove $id failed" >&2
+          return 1
+        fi
+        ;;
+      port)
+        if ! "$VX" port release "$id" >/dev/null 2>&1; then
+          echo "cleanup: port release $id failed" >&2
+          return 1
+        fi
+        ;;
+      ssh-key)
+        if ! "$VX" gateway revoke "${id%%|*}" "${id#*|}" >/dev/null 2>&1; then
+          echo "cleanup: ssh-key revoke $id failed" >&2
+          return 1
+        fi
+        ;;
+      "secret store")
+        if ! "$VX" secret store remove "$id" >/dev/null 2>&1; then
+          echo "cleanup: secret store remove $id failed" >&2
+          return 1
+        fi
+        ;;
+      *)
+        if ! "$VX" "$kind" remove "$id" >/dev/null 2>&1; then
+          echo "cleanup: $kind remove $id failed" >&2
+          return 1
+        fi
+        ;;
+    esac
+  else
+    rc=$?
+    [ "$rc" -eq 1 ] && return 0
+    echo "cleanup: could not list $kind objects to check $id" >&2
+    return 1
+  fi
+}
+
 cleanup() {
-  [ -z "$PROXY_PID" ] || kill "$PROXY_PID" 2>/dev/null || true
-  [ -z "$GATEWAY_ID" ] || "$VX" gateway remove "$GATEWAY_ID" >/dev/null 2>&1 || true
-  # A failed scenario exits before its own destroy: destroy the module it was
-  # working on, so its acc-* resources do not stay behind. It is a no-op when
-  # the scenario already destroyed itself.
+  local original_rc=$1 failed=0 state="" state_ids="" resource_count="" pair kind id rest existing existing_pair
+  local inventory count left stores_inventory credentials_inventory stores left_stores credentials left_credentials collection
+  trap '' INT TERM HUP
+  trap - EXIT
+  set +e
+  [ -z "$PROXY_PID" ] || kill "$PROXY_PID" 2>/dev/null
+  # Tracked IDs remain fallback targets even when state cannot be read or a
+  # successful import retired a temporary FORGET entry. Exact-presence checks
+  # make IDs already removed by a successful import or destroy harmless.
+  for pair in ${TRACKED_IDS[@]+"${TRACKED_IDS[@]}"}; do
+    existing=0
+    for existing_pair in ${FORGET[@]+"${FORGET[@]}"}; do
+      [ "$existing_pair" = "$pair" ] && existing=1
+    done
+    [ "$existing" -eq 1 ] || FORGET+=("$pair")
+  done
+  # Save exact state IDs before destroy: a partial destroy may remove state
+  # entries even when some remote objects remain.
   if [ -n "$SCENARIO_DIR" ] && [ -f "$SCENARIO_DIR/main.tf" ]; then
-    (cd "$SCENARIO_DIR" && "$TF" destroy -auto-approve -no-color >/dev/null 2>&1) || true
-    # A configuration that is refused at apply refuses that destroy too, since
-    # it validates the configuration again. Whatever is still in state is then
-    # recorded here, so the loops below remove it by ID.
-    while read -r kind id; do forget "$kind" "$id"; done < <(
-      cd "$SCENARIO_DIR" && "$TF" state pull 2>/dev/null | jq -r '
+    if state=$(cd "$SCENARIO_DIR" && "$TF" state pull 2>/dev/null); then
+      if ! state_ids=$(printf '%s' "$state" | jq -r '
         def kind: {"virtax_machine": "machine", "virtax_disk": "disk", "virtax_network": "network",
                    "virtax_point": "point", "virtax_host": "host", "virtax_public_port": "port",
                    "virtax_secret_store": "secret store",
-                   "virtax_registry_credential": "registry-credential"};
-        .resources[] | select(.mode != "data") | .type as $t | .instances[].attributes.id // empty
-        | select(kind[$t] != null) | "\(kind[$t]) \(.)"')
+                   "virtax_registry_credential": "registry-credential",
+                   "virtax_ssh_key": "ssh-key"};
+        .resources[]? | select(.mode != "data") | .type as $t | .instances[]?
+        | .attributes as $a
+        | if $t == "virtax_ssh_key"
+          then "ssh-key|\(($a.gateway_id // ""))|\(($a.id // ""))"
+          else select(kind[$t] != null)
+            | "\(kind[$t])|\(($a.id // ""))"
+          end'); then
+        echo "cleanup: could not parse Terraform state in $SCENARIO_DIR" >&2
+        failed=1
+      elif ! resource_count=$(printf '%s' "$state" | jq -r '[.resources[]? | select(.mode != "data")] | length'); then
+        echo "cleanup: could not parse Terraform state in $SCENARIO_DIR" >&2
+        failed=1
+      else
+        while IFS='|' read -r kind id rest; do
+          [ -z "$kind" ] && [ -z "$id" ] && [ -z "$rest" ] && continue
+          [ "$kind" != "ssh-key" ] || id="$id|$rest"
+          require_id "$kind" "$id" || { failed=1; continue; }
+          forget "$kind" "$id" || failed=1
+        done <<< "$state_ids"
+        if [ "$resource_count" != "0" ]; then
+          if ! (cd "$SCENARIO_DIR" && "$TF" destroy -auto-approve -no-color); then
+            echo "cleanup: terraform destroy failed in $SCENARIO_DIR; trying exact IDs" >&2
+            failed=1
+          fi
+        fi
+      fi
+    else
+      echo "cleanup: could not read Terraform state in $SCENARIO_DIR" >&2
+      failed=1
+    fi
   fi
-  # Machines go first: a network or a disk a machine still uses cannot be
-  # removed, and a machine has to be stopped before it can be removed.
+  # Machines go first, then points, disks/networks/hosts, and finally stores.
   for pair in ${FORGET[@]+"${FORGET[@]}"}; do
-    [ "${pair%% *}" = "machine" ] || continue
-    "$VX" machine stop "${pair##* }" --force --wait >/dev/null 2>&1 || true
-    "$VX" machine remove "${pair##* }" >/dev/null 2>&1 || true
+    [ "${pair%%|*}" = "machine" ] || continue
+    remove_fallback machine "${pair#machine|}" || failed=1
   done
   for pair in ${FORGET[@]+"${FORGET[@]}"}; do
-    kind=${pair%% *}
-    [ "$kind" = "machine" ] && continue
-    case "$pair" in
-      port\ *) "$VX" port release "${pair#port }" >/dev/null 2>&1 || true ;;
-      "secret store "*) continue ;; # removed last: nothing may refer to it
-      *) "$VX" "$kind" remove "${pair##* }" >/dev/null 2>&1 || true ;;
-    esac
+    [ "${pair%%|*}" = "point" ] || continue
+    remove_fallback point "${pair#point|}" || failed=1
   done
-  # A store can be removed only once nothing refers to it, so it goes after
-  # the credentials that might.
+  for pair in ${FORGET[@]+"${FORGET[@]}"}; do
+    kind=${pair%%|*}
+    case "$kind" in machine|point|"secret store") continue ;; esac
+    remove_fallback "$kind" "${pair#*|}" || failed=1
+  done
   for pair in ${FORGET[@]+"${FORGET[@]}"}; do
     case "$pair" in
-      "secret store "*) "$VX" secret store remove "${pair#secret store }" >/dev/null 2>&1 || true ;;
+      "secret store|"*) remove_fallback "secret store" "${pair#secret store|}" || failed=1 ;;
     esac
   done
-  rm -rf "$TMP"
+  if [ -n "$GATEWAY_ID" ]; then
+    remove_fallback gateway "$GATEWAY_ID" || failed=1
+  fi
+  # A destroy failure is not recovered merely because fallback deletion later
+  # succeeds: report it and preserve state even when the cluster looks clean.
+  if [ "$FINAL_REPORTED" -eq 1 ]; then
+    echo "== inventories (totals and acc-* checks are cluster-wide; exact-ID checks use this run's tracked IDs) =="
+    declare -A INVENTORIES=()
+    for kind in machine network disk port point host gateway; do
+      if ! inventory=$("$VX" "$kind" list --json); then
+        echo "cleanup: could not list $kind objects for final verification" >&2
+        failed=1
+        continue
+      fi
+      INVENTORIES["$kind"]=$inventory
+      if ! count=$(printf '%s' "$inventory" | jq -er ".${kind}s | if type == \"array\" then length else error end") ||
+        ! left=$(printf '%s' "$inventory" | jq -er "[.${kind}s[] | select((.name // \"\") | startswith(\"acc-\"))] | length"); then
+        echo "cleanup: could not parse the $kind inventory" >&2
+        failed=1
+        continue
+      fi
+      echo "$kind=$count"
+      if [ "$left" != "0" ]; then
+        echo "leftover acc-* $kind objects remain (possibly from an earlier run)" >&2
+        failed=1
+      fi
+    done
+    if ! stores_inventory=$("$VX" secret store list --json); then
+      echo "cleanup: could not list secret stores for final verification" >&2
+      failed=1
+      stores_inventory='{"stores":[]}'
+    fi
+    if ! credentials_inventory=$("$VX" registry-credential list --json); then
+      echo "cleanup: could not list registry credentials for final verification" >&2
+      failed=1
+      credentials_inventory='{"credentials":[]}'
+    fi
+    if ! stores=$(printf '%s' "$stores_inventory" | jq -er '.stores | if type == "array" then length else error end') ||
+      ! left_stores=$(printf '%s' "$stores_inventory" | jq -er '[.stores[] | select((.name // "") | startswith("acc-"))] | length') ||
+      ! credentials=$(printf '%s' "$credentials_inventory" | jq -er '.credentials | if type == "array" then length else error end') ||
+      ! left_credentials=$(printf '%s' "$credentials_inventory" | jq -er '[.credentials[] | select((.name // "") | startswith("acc-"))] | length'); then
+      echo "cleanup: could not parse the secret store or registry credential inventory" >&2
+      failed=1
+    else
+      echo "secret_store=$stores registry_credential=$credentials"
+      if [ "$left_stores" != "0" ] || [ "$left_credentials" != "0" ]; then
+        echo "leftover acc-* secret stores or credentials remain (possibly from an earlier run)" >&2
+        failed=1
+      fi
+    fi
+    for pair in ${TRACKED_IDS[@]+"${TRACKED_IDS[@]}"}; do
+      kind=${pair%%|*}
+      id=${pair#*|}
+      if ! require_id "$kind" "$id"; then
+        failed=1
+        continue
+      fi
+      case "$kind" in
+        "registry-credential") inventory=$credentials_inventory; collection=credentials ;;
+        "secret store") inventory=$stores_inventory; collection=stores ;;
+        ssh-key)
+          inventory=${INVENTORIES[gateway]:-}
+          if [ -z "$inventory" ] || ! left=$(printf '%s' "$inventory" | jq -er --arg gateway "${id%%|*}" --arg key "${id#*|}" '
+            if (.gateways | type) != "array" then error else
+              [.gateways[] | select(.id == $gateway)] as $matches
+              | if ($matches | length) == 0 then 0
+                elif ($matches | length) == 1 and (($matches[0].keys // null) == null) then 0
+                elif ($matches | length) == 1 and ($matches[0].keys | type) == "array"
+                then [$matches[0].keys[] | select(.id == $key)] | length
+                else error end
+            end'); then
+            echo "could not verify tracked ssh-key $id" >&2
+            failed=1
+            continue
+          elif [ "$left" != "0" ]; then
+            echo "saved ssh-key $id is still present after cleanup" >&2
+            failed=1
+          fi
+          continue
+          ;;
+        *) inventory=${INVENTORIES["$kind"]:-}; collection="${kind}s" ;;
+      esac
+      if [ -z "$inventory" ] || ! left=$(printf '%s' "$inventory" | jq -er --arg id "$id" --arg collection "$collection" 'if (.[$collection] | type) == "array" then [.[$collection][] | select(.id == $id)] | length else error end'); then
+        echo "could not verify tracked $kind $id" >&2
+        failed=1
+      elif [ "$left" != "0" ]; then
+        echo "saved $kind $id is still present after cleanup" >&2
+        failed=1
+      fi
+    done
+  fi
+  if [ "$failed" -ne 0 ] || [ "$original_rc" -ne 0 ]; then
+    echo "cleanup: incomplete or after a failed scenario; preserved $TMP for inspection" >&2
+    [ "$original_rc" -ne 0 ] || original_rc=1
+    return "$original_rc"
+  fi
+  if ! rm -rf -- "$TMP"; then
+    echo "cleanup: could not remove $TMP" >&2
+    return 1
+  fi
+  if [ "$FINAL_REPORTED" -eq 1 ]; then
+    if [ "$TLS_SKIPPED" -eq 1 ]; then
+      echo "ACCEPTANCE-OK-TLS-SKIPPED: https://host:port was not exercised"
+    else
+      echo "ACCEPTANCE-OK"
+    fi
+  fi
+  return 0
 }
-trap cleanup EXIT
+trap 'rc=$?; cleanup_rc=0; cleanup "$rc" || cleanup_rc=$?; if [ "$rc" -eq 0 ]; then rc=$cleanup_rc; fi; exit "$rc"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 RANGE=$("$VX" range list --json | jq -r '[.ranges[] | select(.use == "ports")][0].name')
 [ -n "$RANGE" ] && [ "$RANGE" != "null" ]
 
-# state_id reads a resource id out of terraform state.
+# state_id reads a non-empty resource id out of terraform state.
 state_id() {
-  "$TF" state show "$1" | awk '/^[[:space:]]+id /{print $3}' | tr -d '"'
+  local id
+  id=$("$TF" state show "$1" | awk '/^[[:space:]]+id /{print $3}' | tr -d '"') || return 1
+  require_id "$1" "$id" || return 1
+  printf '%s\n' "$id"
 }
 
 state_field() {
@@ -92,12 +383,14 @@ state_field() {
 }
 
 phase_of() {
-  "$VX" machine get "$1" --json | jq -r .phase
+  require_id machine "$1" || return 1
+  "$VX" machine get "$1" --json | jq -er '.phase | select(. != null and . != "")'
 }
 
 # policy_of prints a machine's net0 egress policy as the cluster reports it:
 # the rules as "action to" pairs, or true/false when there are none.
 policy_of() {
+  require_id machine "$1" || return 1
   "$VX" machine get "$1" --json | jq -r '
     [.shape.devices[] | select(.kind == "net") | .egress][0]
     | if type == "array" then (map(.action + " " + .to) | join(", ")) else tostring end'
@@ -106,6 +399,18 @@ policy_of() {
 # plan_clean fails unless the plan is empty.
 plan_clean() {
   "$TF" plan -detailed-exitcode -no-color >/dev/null
+}
+
+# validate_error ADDRESS SUMMARY [DETAIL] requires a diagnostic on that resource.
+validate_error() {
+  jq -e --arg address "$1" --arg summary "$2" --arg detail "${3:-}" '
+    [.diagnostics[]? | select(.severity == "error" and .address == $address
+      and .summary == $summary and ($detail == "" or (.detail | contains($detail))))]
+    | length == 1' validate.json >/dev/null || {
+    echo "missing diagnostic on $1: $2 ${3:-}" >&2
+    jq '.diagnostics' validate.json >&2
+    return 1
+  }
 }
 
 # plan_diffs fails unless the plan has changes, and leaves it in plan.txt.
@@ -120,6 +425,26 @@ scenario() {
   mkdir -p "$TMP/$1"
   cd "$TMP/$1"
   SCENARIO_DIR="$TMP/$1"
+  FORGET=()
+}
+track_id() {
+  require_id "$1" "$2" || return 1
+  TRACKED_IDS+=("$1|$2")
+}
+
+# assert_gone checks the exact remote ID, rather than inferring deletion from
+# a changed Terraform state ID. It also fails if the inventory cannot be read.
+assert_gone() {
+  local rc=0
+  require_id "$1" "$2" || return 1
+  id_present "$1" "$2" && {
+    echo "replaced $1 $2 is still present" >&2
+    return 1
+  } || rc=$?
+  [ "$rc" -eq 1 ] || {
+    echo "could not verify that replaced $1 $2 is gone" >&2
+    return 1
+  }
 }
 
 echo "== demo stack =="
@@ -128,24 +453,54 @@ cp "$DEMO/main.tf" main.tf
 "$TF" apply -auto-approve -no-color
 PHASE=$("$TF" output -raw machine_phase)
 ID=$("$TF" output -raw machine_id)
+require_id machine "$ID"
 echo "machine_id=$ID phase=$PHASE"
 [ "$PHASE" = "running" ]
 "$VX" machine get "$ID" | sed -n '1,12p'
 "$VX" machine exec "$ID" -- uname -a
 plan_clean
 # The imports below take these out of state first; their IDs are what the trap
-# would need if an import failed.
+# would need if an import failed. Save the exact IDs before state rm and reuse
+# them for the import — never pick an object by its position in a list, which
+# on a non-empty cluster could be someone else's object.
 forget machine "$ID"
-forget disk "$(state_id virtax_disk.nginx)"
-forget network "$(state_id virtax_network.demo)"
+DISK=$(state_id virtax_disk.nginx)
+NET=$(state_id virtax_network.demo)
+track_id machine "$ID"
+track_id disk "$DISK"
+track_id network "$NET"
+forget disk "$DISK"
+forget network "$NET"
 "$TF" state rm virtax_machine.web virtax_disk.nginx virtax_network.demo >/dev/null
-NET=$("$VX" network list --json | jq -r '.networks[-1].id')
-DISK=$("$VX" disk list --json | jq -r '.disks[-1].id')
 "$TF" import -no-color virtax_network.demo "$NET" >/dev/null
+forgot network "$NET"
 "$TF" import -no-color virtax_disk.nginx "$DISK" >/dev/null
+forgot disk "$DISK"
 "$TF" import -no-color virtax_machine.web "$ID" >/dev/null
-# One update adopts immutable source fields the API does not report back.
+# The imported disk has null image plus a configured image, so it and its
+# dependent machine require replacement. The network has no such source and
+# keeps its ID. Keep every old exact ID until replacement is confirmed.
+forget machine "$ID"
+forget disk "$DISK"
+forget network "$NET"
+plan_diffs
+grep -qE 'must be replaced|forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
+NEW_ID=$(state_id virtax_machine.web)
+NEW_DISK=$(state_id virtax_disk.nginx)
+NEW_NET=$(state_id virtax_network.demo)
+[ "$NEW_ID" != "$ID" ]
+[ "$NEW_DISK" != "$DISK" ]
+[ "$NEW_NET" = "$NET" ]
+assert_gone machine "$ID"
+assert_gone disk "$DISK"
+forgot machine "$ID"
+forgot disk "$DISK"
+forgot network "$NET"
+ID=$NEW_ID
+DISK=$NEW_DISK
+track_id machine "$ID"
+track_id disk "$DISK"
 plan_clean
 # Data-source lookups go through the retried GetNetwork, ListNetworks and
 # ListMachines paths.
@@ -162,7 +517,7 @@ EOF
 rm lookup.tf
 "$TF" destroy -auto-approve -no-color
 
-echo "== running=false creates stopped, start/stop applies =="
+echo "== running=false finishes stopped, start/stop applies (initial boot is not prevented) =="
 scenario stopped
 cat > main.tf <<'EOF'
 terraform {
@@ -192,8 +547,8 @@ sed -i 's/running *= true/running = false/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$ID")" = "stopped" ]
 plan_clean
-# Section 2.1: a resize on a stopped machine brings it up, resizes, and stops
-# it again, instead of failing "cannot do this in the phase it is in".
+# A resize on a stopped machine brings it up, resizes, and stops it again,
+# instead of failing "cannot do this in the phase it is in".
 sed -i 's/running *= false/running = false\n  cpus     = 2/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$ID")" = "stopped" ]
@@ -279,6 +634,7 @@ plan_clean
 forget machine "$ID"
 "$TF" state rm virtax_machine.m >/dev/null
 "$TF" import -no-color virtax_machine.m "$ID" >/dev/null
+forgot machine "$ID"
 plan_clean
 # A public port detached out of band is not masked: the plan re-points it.
 cat > port.tf <<EOF
@@ -290,6 +646,7 @@ resource "virtax_public_port" "p" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 PORT=$(state_id virtax_public_port.p)
+track_id port "$PORT"
 "$VX" port route "$PORT" >/dev/null
 [ "$("$VX" port get "$PORT" --json | jq -r '.to')" = "null" ]
 plan_diffs
@@ -325,6 +682,7 @@ resource "virtax_public_port" "p" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 PORT=$(state_id virtax_public_port.p)
+track_id port "$PORT"
 ID=$(state_id virtax_machine.m)
 [ "$("$VX" port get "$PORT" --json | jq -r '.to')" = "null" ]
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_public_port") | .values.machine_id == "" and .values.from == []' >/dev/null
@@ -394,12 +752,14 @@ resource "virtax_public_port" "p" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 PORT=$(state_id virtax_public_port.p)
+track_id port "$PORT"
 plan_clean
 # An import has only the ID in state, so the port's net/target_port come from
 # the schema defaults instead of planning a one-time diff.
 forget port "$PORT"
 "$TF" state rm virtax_public_port.p >/dev/null
 "$TF" import -no-color virtax_public_port.p "$PORT" >/dev/null
+forgot port "$PORT"
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
@@ -430,14 +790,18 @@ ID=$(state_id virtax_machine.m)
 [ "$(phase_of "$ID")" = "running" ]
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.command == [] and .args == [] and .env == {} and .env_secret == {} and .env_from == [] and .secret_files == [])' >/dev/null
 plan_clean
-# Section 2.4: importing a machine configured with the explicit empties must
+# Importing a machine configured with the explicit empties must
 # not plan a replacement. Terraform will not let a provider null a configured
 # value, so the import plans one in-place update that writes the empties to
 # state, and the plan is clean after it.
 forget machine "$ID"
 "$TF" state rm virtax_machine.m >/dev/null
 "$TF" import -no-color virtax_machine.m "$ID" >/dev/null
-"$TF" plan -no-color >empty-import-plan.txt 2>&1 || true
+forgot machine "$ID"
+if ! "$TF" plan -no-color >empty-import-plan.txt 2>&1; then
+  cat empty-import-plan.txt >&2
+  exit 1
+fi
 if grep -qE 'must be replaced|forces replacement' empty-import-plan.txt; then
   echo "importing the explicit empties plans a replacement:" >&2
   cat empty-import-plan.txt >&2
@@ -519,7 +883,8 @@ plan_clean
 
 echo "== ssh_key users force replacement =="
 scenario sshkey
-GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-gw --json | jq -r .id)
+GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-gw --json | jq -er '.id | select(. != null and . != "")')
+require_id gateway "$GATEWAY_ID"
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-key" -C acceptance >/dev/null 2>&1
 cat > main.tf <<EOF
 terraform {
@@ -535,18 +900,27 @@ resource "virtax_ssh_key" "k" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$("$VX" gateway get "$GATEWAY_ID" --json | jq -r '.keys[0].users[0]')" = "ubuntu" ]
-# Re-creating the resource against a gateway that already holds the key takes
-# the adoption path: the cluster answers FailedPrecondition and the
-# provider adopts the key it has. The key belongs to the gateway, which the
-# trap removes, so it needs no ID of its own.
+# Create must not adopt a key already held by the gateway: a replacement
+# could otherwise share its predecessor's ID and revoke it on destroy.
+KID=$(state_id virtax_ssh_key.k)
+track_id ssh-key "$GATEWAY_ID|$KID"
 "$TF" state rm virtax_ssh_key.k >/dev/null
-"$TF" apply -auto-approve -no-color >/dev/null
-[ "$("$VX" gateway get "$GATEWAY_ID" --json | jq -r '.keys | length')" = "1" ]
+if "$TF" apply -auto-approve -no-color >duplicate-apply.txt 2>&1; then
+  echo "create adopted an already-authorized SSH key" >&2
+  exit 1
+fi
+grep -q 'Refusing to adopt it during create' duplicate-apply.txt
+"$TF" import -no-color virtax_ssh_key.k "$GATEWAY_ID|$KID" >/dev/null
 plan_clean
+[ "$("$VX" gateway get "$GATEWAY_ID" --json | jq -r '.keys | length')" = "1" ]
 sed -i 's/users      = \["ubuntu"\]/users      = ["root"]/' main.tf
 plan_diffs
 grep -q 'forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
+NEW_KID=$(state_id virtax_ssh_key.k)
+[ "$NEW_KID" != "$KID" ]
+assert_gone ssh-key "$GATEWAY_ID|$KID"
+track_id ssh-key "$GATEWAY_ID|$NEW_KID"
 plan_clean
 [ "$("$VX" gateway get "$GATEWAY_ID" --json | jq -r '.keys[0].users[0]')" = "root" ]
 "$TF" destroy -auto-approve -no-color >/dev/null
@@ -555,7 +929,8 @@ GATEWAY_ID=""
 
 echo "== empty values on other attributes =="
 scenario empty-values
-GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-empty-gw --json | jq -r .id)
+GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-empty-gw --json | jq -er '.id | select(. != null and . != "")')
+require_id gateway "$GATEWAY_ID"
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-empty-key" -C acceptance >/dev/null 2>&1
 cat > main.tf <<EOF
 terraform {
@@ -589,6 +964,8 @@ resource "virtax_machine" "m" {
 }
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
+REGISTRY_CREDENTIAL=$(state_id virtax_registry_credential.r)
+track_id registry-credential "$REGISTRY_CREDENTIAL"
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_ssh_key") | .values | (.users == [] and .name == "")' >/dev/null
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values.network_id == ""' >/dev/null
 plan_clean
@@ -640,6 +1017,8 @@ resource "virtax_public_port" "p" {
 }
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
+PORT=$(state_id virtax_public_port.p)
+track_id port "$PORT"
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.egress_rules[0].ports == [] and .secret_files[0].user == "")' >/dev/null
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_public_port") | (.values.address != null and .values.address != "")' >/dev/null
 plan_clean
@@ -694,6 +1073,40 @@ resource "virtax_machine" "m" {
 }
 EOF
 "$TF" validate -no-color >/dev/null
+
+echo "== non-OCI creates reject command and args before any RPC =="
+scenario non-oci-create
+# Command and args are rejected for every non-OCI create. Environment settings
+# are allowed on OCI forks but rejected on EFI creates and EFI forks.
+for attribute in command args; do
+  for source in 'kind = "efi"' 'point_id = "pnt_x"'; do
+    cat > main.tf <<EOF
+terraform {
+  required_providers { virtax = { source = "munirlv1/virtax" } }
+}
+provider "virtax" {}
+resource "virtax_machine" "m" {
+  name    = "acc-non-oci-create"
+  disk_id = "dsk_x"
+  $source
+  $attribute = ["/bin/sh"]
+}
+EOF
+    "$TF" init -no-color >/dev/null 2>&1 || true
+    before_machines=$("$VX" machine list --json | jq -c '[.machines[].id] | sort')
+    if "$TF" apply -auto-approve -no-color >apply.txt 2>&1; then
+      echo "non-OCI create accepted $attribute" >&2
+      exit 1
+    fi
+    grep -q 'Unsupported on a non-OCI create' apply.txt
+    grep -q "$attribute cannot be sent in an EFI or point-fork create request" apply.txt
+    after_machines=$("$VX" machine list --json | jq -c '[.machines[].id] | sort')
+    [ "$after_machines" = "$before_machines" ] || {
+      echo "non-OCI $attribute create changed the cluster machine inventory" >&2
+      exit 1
+    }
+  done
+done
 
 echo "== egress values unknown at plan are applied at apply =="
 scenario egress-unknown
@@ -948,13 +1361,13 @@ grep -q 'egress_all' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(policy_of "$ID")" = "true" ]
 plan_clean
-plan_clean
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.egress_all == true and .egress_rules == null)' >/dev/null
 "$TF" destroy -auto-approve -no-color >/dev/null
 
 echo "== import of the remaining explicit empties =="
 scenario import-empties
-GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-import-gw --json | jq -r .id)
+GATEWAY_ID=$("$VX" gateway create "$RANGE" --name acc-import-gw --json | jq -er '.id | select(. != null and . != "")')
+require_id gateway "$GATEWAY_ID"
 ssh-keygen -t ed25519 -N '' -f "$TMP/acc-import-key" -C acceptance >/dev/null 2>&1
 cat > main.tf <<EOF
 terraform {
@@ -993,11 +1406,19 @@ EOF
 plan_clean
 MID=$(state_id virtax_machine.m)
 KID=$(state_id virtax_ssh_key.k)
+track_id machine "$MID"
+track_id ssh-key "$GATEWAY_ID|$KID"
 forget machine "$MID"
+forget ssh-key "$GATEWAY_ID|$KID"
 "$TF" state rm virtax_machine.m virtax_ssh_key.k >/dev/null
 "$TF" import -no-color virtax_machine.m "$MID" >/dev/null
+forgot machine "$MID"
 "$TF" import -no-color virtax_ssh_key.k "$GATEWAY_ID|$KID" >/dev/null
-"$TF" plan -no-color >import-empties-plan.txt 2>&1 || true
+forgot ssh-key "$GATEWAY_ID|$KID"
+if ! "$TF" plan -no-color >import-empties-plan.txt 2>&1; then
+  cat import-empties-plan.txt >&2
+  exit 1
+fi
 if grep -qE 'must be replaced|forces replacement' import-empties-plan.txt; then
   echo "importing the remaining explicit empties plans a replacement:" >&2
   cat import-empties-plan.txt >&2
@@ -1010,7 +1431,10 @@ plan_clean
 # The reverse direction: an explicit empty removed from the configuration is
 # the update that drops it from state, not a replacement.
 sed -i -E '/^  network_id *= ""$/d; /^  command *= \[\]$/d; /^    user *= ""$/d' main.tf
-"$TF" plan -no-color >import-empties-reverse.txt 2>&1 || true
+if ! "$TF" plan -no-color >import-empties-reverse.txt 2>&1; then
+  cat import-empties-reverse.txt >&2
+  exit 1
+fi
 if grep -qE 'must be replaced|forces replacement' import-empties-reverse.txt; then
   echo "removing an explicit empty plans a replacement:" >&2
   cat import-empties-reverse.txt >&2
@@ -1024,7 +1448,10 @@ plan_clean
 # user" and no name the same way it reports an explicit empty, so the empty
 # values stay in state and the plan is clean.
 sed -i -E '/^  users *= \[\]$/d; /^  name *= ""$/d' main.tf
-"$TF" plan -no-color >import-empties-key-reverse.txt 2>&1 || true
+if ! "$TF" plan -no-color >import-empties-key-reverse.txt 2>&1; then
+  cat import-empties-key-reverse.txt >&2
+  exit 1
+fi
 if grep -qE 'must be replaced|forces replacement' import-empties-key-reverse.txt; then
   echo "removing an explicit empty from an SSH key plans a replacement:" >&2
   cat import-empties-key-reverse.txt >&2
@@ -1059,6 +1486,8 @@ EOF
 "$TF" init -no-color >/dev/null 2>&1 || true
 "$TF" apply -auto-approve -no-color >/dev/null
 OLD=$(state_id virtax_machine.m)
+track_id machine "$OLD"
+forget machine "$OLD"
 # A command that is not known at plan (it depends on a disk made in the same
 # apply) plans the replacement it needs, instead of an update that fails at
 # apply with "inconsistent final plan".
@@ -1089,6 +1518,9 @@ grep -qE 'must be replaced|forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
 NEW=$(state_id virtax_machine.m)
 [ "$NEW" != "$OLD" ]
+assert_gone machine "$OLD"
+forgot machine "$OLD"
+track_id machine "$NEW"
 "$TF" show -json | jq -e --arg c "trap '' TERM; while true; do sleep 1; done" \
   '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.command == ["/bin/sh", "-c", $c])' >/dev/null
 plan_clean
@@ -1117,9 +1549,16 @@ resource "virtax_machine" "m" {
   env     = { (virtax_disk.last.id == "never" ? "A" : "B") = "x" }
 }
 EOF
+PREVIOUS=$NEW
+forget machine "$PREVIOUS"
 plan_diffs
 grep -qE 'must be replaced|forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
+NEW=$(state_id virtax_machine.m)
+[ "$NEW" != "$PREVIOUS" ]
+assert_gone machine "$PREVIOUS"
+forgot machine "$PREVIOUS"
+track_id machine "$NEW"
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values | (.env == {"B": "x"} and .command == null)' >/dev/null
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
@@ -1143,6 +1582,11 @@ EOF
 "$TF" init -no-color >/dev/null 2>&1 || true
 "$TF" apply -auto-approve -no-color >/dev/null
 OLD=$(state_id virtax_disk.copy)
+OLD_BASE=$(state_id virtax_disk.base)
+track_id disk "$OLD"
+track_id disk "$OLD_BASE"
+forget disk "$OLD"
+forget disk "$OLD_BASE"
 plan_clean
 # An existing disk whose copy_of is a disk made in the same apply: the value
 # is not known at plan, so the plan says the replacement it may need, instead
@@ -1166,7 +1610,13 @@ grep -qE 'must be replaced|forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
 NEW=$(state_id virtax_disk.copy)
 [ "$NEW" != "$OLD" ]
-[ "$(state_field virtax_disk.copy copy_of)" = "$(state_id virtax_disk.later)" ]
+assert_gone disk "$OLD"
+assert_gone disk "$OLD_BASE"
+forgot disk "$OLD"
+forgot disk "$OLD_BASE"
+track_id disk "$NEW"
+LATER=$(state_id virtax_disk.later)
+[ "$(state_field virtax_disk.copy copy_of)" = "$LATER" ]
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 # The same for a fork's point_id: a second point made in the same apply.
@@ -1204,6 +1654,11 @@ resource "virtax_machine" "fork" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 OLD=$(state_id virtax_machine.fork)
+OLD_DISK=$(state_id virtax_disk.forkboot)
+track_id machine "$OLD"
+track_id disk "$OLD_DISK"
+forget machine "$OLD"
+forget disk "$OLD_DISK"
 plan_clean
 cat > main.tf <<'EOF'
 terraform {
@@ -1245,8 +1700,17 @@ plan_diffs
 grep -qE 'must be replaced|forces replacement' plan.txt
 "$TF" apply -auto-approve -no-color >/dev/null
 NEW=$(state_id virtax_machine.fork)
+NEW_DISK=$(state_id virtax_disk.forkboot)
 [ "$NEW" != "$OLD" ]
-[ "$(state_field virtax_machine.fork point_id)" = "$(state_id virtax_point.p2)" ]
+[ "$NEW_DISK" != "$OLD_DISK" ]
+assert_gone machine "$OLD"
+assert_gone disk "$OLD_DISK"
+forgot machine "$OLD"
+forgot disk "$OLD_DISK"
+track_id machine "$NEW"
+track_id disk "$NEW_DISK"
+POINT=$(state_id virtax_point.p2)
+[ "$(state_field virtax_machine.fork point_id)" = "$POINT" ]
 plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
@@ -1301,7 +1765,7 @@ grep -q 'Empty egress rules' apply.txt
 sed -i '/^resource "virtax_machine" "m" {/,/^}/d' main.tf
 "$TF" destroy -auto-approve -no-color >/dev/null
 
-echo "== in-progress phase windows and the resize rollback =="
+echo "== in-progress phase windows, ceiling validation, and resize phase restoration =="
 scenario phases
 cat > main.tf <<'EOF'
 terraform {
@@ -1368,7 +1832,7 @@ start_window() {
   return 1
 }
 start_window "$START_ID"
-sed -i 's|^  # resize-after-start$|  cpus     = 2\n  # resize-after-start|' main.tf
+sed -i '/^resource "virtax_machine" "start" /,/^}/ s|^  # resize-after-start$|  cpus     = 2\n  # resize-after-start|' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$START_ID")" = "stopped" ]
 [ "$("$VX" machine get "$START_ID" --json | jq -r '.shape.cpus')" = "2" ]
@@ -1376,7 +1840,7 @@ plan_clean
 # A machine that already runs is resized before the stop, so a plan that stops
 # it keeps that order.
 "$VX" machine start "$START_ID" --wait >/dev/null 2>&1
-sed -i 's/^  cpus     = 2$/  cpus     = 3/' main.tf
+sed -i '/^resource "virtax_machine" "start" /,/^}/ s/^  cpus     = 2$/  cpus     = 3/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$START_ID")" = "stopped" ]
 [ "$("$VX" machine get "$START_ID" --json | jq -r '.shape.cpus')" = "3" ]
@@ -1391,17 +1855,17 @@ sed -i 's/window = "before"/window = "after"/' main.tf
 [ "$(phase_of "$STOP_ID")" = "running" ]
 "$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine" and .values.name == "acc-phase-stop") | .values.labels.window == "after"' >/dev/null
 plan_clean
-# A resize past the ceiling fails, and a machine brought up only for it is put
-# back to stopped at its old size.
-sed -i -E 's/^  cpus *= 1$/  cpus     = 3/' main.tf
+# Validation/unit coverage rejects an excessive resize before update RPCs; this
+# live scenario checks that the refused apply leaves the actual size/phase unchanged.
+sed -i -E '/^resource "virtax_machine" "fail" /,/^}/ s/^  cpus *= 1$/  cpus     = 3/' main.tf
 if "$TF" apply -auto-approve -no-color >rollback.txt 2>&1; then
   echo "a resize past max_cpus applied" >&2
   exit 1
 fi
-grep -q 'Resize machine failed' rollback.txt
+grep -q 'Invalid grow ceiling' rollback.txt
 [ "$(phase_of "$FAIL_ID")" = "stopped" ]
 [ "$("$VX" machine get "$FAIL_ID" --json | jq -r '.shape.cpus')" = "1" ]
-sed -i -E 's/^  cpus *= 3$/  cpus     = 2/' main.tf
+sed -i -E '/^resource "virtax_machine" "fail" /,/^}/ s/^  cpus *= 3$/  cpus     = 2/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$FAIL_ID")" = "stopped" ]
 [ "$("$VX" machine get "$FAIL_ID" --json | jq -r '.shape.cpus')" = "2" ]
@@ -1444,20 +1908,36 @@ resource "virtax_machine" "fork" {
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 FORK=$(state_id virtax_machine.fork)
+FORK_DISK=$(state_id virtax_disk.forkboot)
+track_id machine "$FORK"
+track_id disk "$FORK_DISK"
 [ "$(state_field virtax_machine.fork cpus)" = "2" ]
 plan_clean
 forget machine "$FORK"
 "$TF" state rm virtax_machine.fork >/dev/null
 "$TF" import -no-color virtax_machine.fork "$FORK" >/dev/null
-# The import adopts point_id in place; it must not plan the fork down to the
-# 1 vCPU schema default.
+# The cluster clears a fork's origin once it has run, so the import records
+# point_id null. The configuration's origin is the machine's real one and is
+# adopted in place: the plan must not replace the machine (a replacement keeps
+# the fork's copied boot disk, which the cluster refuses to start the fork
+# from once written) and must not resize it to the schema default.
+forget machine "$FORK"
 plan_diffs
+if grep -qE 'must be replaced|forces replacement' plan.txt; then
+  echo "imported fork plans a replacement instead of adopting point_id:" >&2
+  cat plan.txt >&2
+  exit 1
+fi
 if grep -qE '^[[:space:]]+(cpus|memory_bytes) ' plan.txt; then
   echo "imported fork plans a resize:" >&2
   cat plan.txt >&2
   exit 1
 fi
 "$TF" apply -auto-approve -no-color >/dev/null
+[ "$(state_id virtax_machine.fork)" = "$FORK" ]
+POINT=$(state_id virtax_point.p)
+[ "$(state_field virtax_machine.fork point_id)" = "$POINT" ]
+forgot machine "$FORK"
 plan_clean
 [ "$(state_field virtax_machine.fork cpus)" = "2" ]
 "$TF" destroy -auto-approve -no-color >/dev/null
@@ -1477,40 +1957,63 @@ resource "virtax_machine" "m" {
   name     = "acc-pause"
   disk_id  = virtax_disk.boot.id
   max_cpus = 4
+  running  = false
+  labels   = { window = "before" }
 }
 EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 ID=$(state_id virtax_machine.m)
+[ "$(phase_of "$ID")" = "stopped" ]
+"$VX" machine start "$ID" --wait >/dev/null
 "$VX" machine pause "$ID" --wait >/dev/null
 [ "$(phase_of "$ID")" = "paused" ]
+# running=false is not a request to stop a suspended machine: a metadata-only
+# update preserves the settled paused phase.
+sed -i 's/window = "before"/window = "after"/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
-[ "$(phase_of "$ID")" = "running" ]
+[ "$(phase_of "$ID")" = "paused" ]
+"$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values.labels.window == "after"' >/dev/null
 plan_clean
-# Section 2.1: a resize while paused resumes the machine, resizes, and leaves
-# it running as the plan wants.
-"$VX" machine pause "$ID" --wait >/dev/null
-sed -i 's/max_cpus = 4/max_cpus = 4\n  cpus    = 2/' main.tf
+# A resize with running=false temporarily resumes a paused
+# machine, resizes it, and restores paused before the clean plan.
+sed -i 's/max_cpus = 4/max_cpus = 4\n  cpus     = 2/' main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(phase_of "$ID")" = "paused" ]
+[ "$("$VX" machine get "$ID" --json | jq -r '.shape.cpus')" = "2" ]
+plan_clean
+# Keep the explicit running=true behavior as well: it resumes a paused machine.
+sed -i 's/running  = false/running  = true/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$ID")" = "running" ]
-[ "$("$VX" machine get "$ID" --json | jq -r '.shape.cpus')" = "2" ]
 plan_clean
 "$VX" machine hibernate "$ID" --wait >/dev/null
 [ "$(phase_of "$ID")" = "hibernated" ]
-"$TF" plan -no-color >pause-plan.txt 2>&1 || true
-if grep -qE 'must be replaced|forces replacement' pause-plan.txt; then
-  echo "a hibernated machine planned a replacement:" >&2
-  cat pause-plan.txt >&2
-  exit 1
-fi
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$ID")" = "running" ]
 plan_clean
-# Section 2.1: the same for a hibernated machine.
+# A hibernated machine with running=false also preserves its phase for a
+# metadata-only update, then wakes temporarily for a resize and hibernates again.
+sed -i 's/running  = true/running  = false/' main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(phase_of "$ID")" = "stopped" ]
+plan_clean
+"$VX" machine start "$ID" --wait >/dev/null
 "$VX" machine hibernate "$ID" --wait >/dev/null
-sed -i 's/cpus    = 2/cpus    = 3/' main.tf
+[ "$(phase_of "$ID")" = "hibernated" ]
+sed -i 's/window = "after"/window = "hibernated"/' main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(phase_of "$ID")" = "hibernated" ]
+"$TF" show -json | jq -e '.values.root_module.resources[] | select(.type == "virtax_machine") | .values.labels.window == "hibernated"' >/dev/null
+plan_clean
+sed -i 's/cpus     = 2/cpus     = 3/' main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(phase_of "$ID")" = "hibernated" ]
+[ "$("$VX" machine get "$ID" --json | jq -r '.shape.cpus')" = "3" ]
+plan_clean
+# The explicit running=true wake behavior remains covered too.
+sed -i 's/running  = false/running  = true/' main.tf
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$(phase_of "$ID")" = "running" ]
-[ "$("$VX" machine get "$ID" --json | jq -r '.shape.cpus')" = "3" ]
 plan_clean
 # Destroy from paused: Delete stops the machine before removing it.
 "$VX" machine pause "$ID" --wait >/dev/null
@@ -1580,21 +2083,22 @@ resource "virtax_public_port" "badproto" {
 }
 EOF
 "$TF" init -no-color >/dev/null 2>&1 || true
-if "$TF" validate -no-color >validate.txt 2>&1; then
-  echo "validate accepted an invalid configuration" >&2
-  exit 1
-fi
-grep -q 'exactly one of size_bytes, image, url or copy_of' validate.txt
-grep -q 'cpus' validate.txt
-grep -q '1 and 65535' validate.txt
-grep -q 'octal file mode' validate.txt
-grep -q 'max_cpus' validate.txt
-grep -q 'max_memory_bytes' validate.txt
-grep -q 'not one of: oci, efi' validate.txt
-grep -q 'not one of: http, tls, pass' validate.txt
-grep -q 'leading 0' validate.txt
-grep -q 'canonical octal file mode' validate.txt
-grep -q 'not one of: tcp, udp' validate.txt
+validate_rc=0
+"$TF" validate -json >validate.json 2>/dev/null || validate_rc=$?
+[ "$validate_rc" -ne 0 ] || { echo "validate accepted an invalid configuration" >&2; exit 1; }
+validate_error virtax_disk.bad 'Invalid disk source' 'exactly one of size_bytes, image, url or copy_of'
+validate_error virtax_machine.zero 'Invalid value' 'must be between 1 and'
+validate_error virtax_host.badport 'Invalid value' 'must be between 1 and 65535'
+validate_error virtax_public_port.badport2 'Invalid value' 'must be between 1 and 65535'
+validate_error virtax_machine.badmode 'Invalid file mode' 'canonical octal file mode'
+validate_error virtax_machine.noncanon 'Invalid file mode' 'canonical octal file mode'
+validate_error virtax_machine.noncanon2 'Invalid file mode' 'canonical octal file mode'
+validate_error virtax_machine.noncanon3 'Invalid file mode' 'canonical octal file mode'
+validate_error virtax_machine.badmax 'Invalid value' 'must be between 1 and 4294967295'
+validate_error virtax_machine.badmax 'Invalid value' 'must be between 1 and 9223372036854775807'
+validate_error virtax_machine.badmax 'Invalid value' 'not one of: oci, efi'
+validate_error virtax_host.badmode2 'Invalid value' 'not one of: http, tls, pass'
+validate_error virtax_public_port.badproto 'Invalid value' 'not one of: tcp, udp'
 
 # The schema description must not claim Terraform encrypts local state.
 "$TF" providers schema -json >schema.json
@@ -1657,8 +2161,10 @@ while True:
     conn, _ = server.accept()
     threading.Thread(target=handle, args=(conn,), daemon=True).start()
 PY
+TARGET=''
 case "$VIRTAX_API" in
   *://*)
+    TLS_SKIPPED=1
     echo "skipping: VIRTAX_API already carries a scheme"
     ;;
   *:*)
@@ -1690,21 +2196,9 @@ EOF
   PROXY_PID=""
 fi
 
-echo "== inventories =="
-for kind in machine network disk port point host; do
-  count=$("$VX" "$kind" list --json | jq -r ".${kind}s | length")
-  echo "$kind=$count"
-  left=$("$VX" "$kind" list --json | jq -r "[.${kind}s[] | select(.name | startswith(\"acc-\"))] | length")
-  [ "$left" = "0" ] || { echo "a resource this run made is still there" >&2; exit 1; }
-done
-for kind in gateway; do
-  count=$("$VX" "$kind" list --json | jq -r ".${kind}s | length")
-  echo "$kind=$count"
-  [ "$count" = "0" ] || { echo "a gateway this run made is still there" >&2; exit 1; }
-done
-stores=$("$VX" secret store list --json | jq -r '.stores | length')
-credentials=$("$VX" registry-credential list --json | jq -r '.credentials | length')
-echo "secret_store=$stores registry_credential=$credentials"
-[ "$stores" = "0" ] && [ "$credentials" = "0" ] || { echo "a secret store or credential this run made is still there" >&2; exit 1; }
-
-echo "ACCEPTANCE-OK"
+if [ "$TLS_SKIPPED" -eq 1 ]; then
+  echo "TLS status: skipped (https://host:port was not exercised)"
+else
+  echo "TLS status: local HTTPS proxy and provider CA configuration exercised; cluster TLS termination was not"
+fi
+FINAL_REPORTED=1

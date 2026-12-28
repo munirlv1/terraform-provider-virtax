@@ -8,8 +8,9 @@ description: |-
 # virtax_host
 
 A virtax host: a DNS name the cluster serves, routed to a port of a machine.
-Creation waits until the host is ready (the name resolves and its certificate
-is issued), so the cluster needs an authoritative or delegated DNS zone.
+Creation waits until the host is ready (the name resolves and, for `mode =
+"tls"`, its certificate is issued), so the cluster needs an authoritative or
+delegated DNS zone. Certificate issuance readiness applies only in TLS mode.
 
 ## Example Usage
 
@@ -43,7 +44,7 @@ resource "virtax_host" "app" {
 ### Read-Only
 
 - `id` (String) Host ID, e.g. `hst_…`.
-- `ready` (Boolean) Whether the host is ready (name resolves and certificate issued).
+- `ready` (Boolean) Whether the host is ready (name resolves and, for `mode = "tls"`, certificate issued).
 - `resolves` (Boolean) Whether the hostname currently resolves to the cluster.
 
 ## Import

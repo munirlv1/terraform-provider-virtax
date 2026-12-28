@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	clusterpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/clusterpb"
@@ -146,7 +147,7 @@ func (s *fakeNetworks) Create(ctx context.Context, req *networkpb.CreateRequest)
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
 	s.f.seq++
-	n := &machinepb.Network{Id: fmt.Sprintf("net_%d", s.f.seq), Name: fmt.Sprintf("net-%d", s.f.seq)}
+	n := &machinepb.Network{Id: fmt.Sprintf("net_%020x", s.f.seq), Name: fmt.Sprintf("net-%d", s.f.seq)}
 	applyDescribed(&n.Name, &n.Labels, &n.Tags, req.GetDescribed())
 	if req.Range != nil {
 		r := req.GetRange()
@@ -212,7 +213,7 @@ func (s *fakeDisks) Create(ctx context.Context, req *diskpb.CreateRequest) (*mac
 	s.f.seq++
 	arch := machinepb.Architecture_ARCHITECTURE_X86_64
 	d := &machinepb.Disk{
-		Id:           fmt.Sprintf("dsk_%d", s.f.seq),
+		Id:           fmt.Sprintf("dsk_%020x", s.f.seq),
 		Name:         fmt.Sprintf("dsk-%d", s.f.seq),
 		Size:         req.GetSize(),
 		Ready:        true,
@@ -350,7 +351,7 @@ func (s *fakeMachines) Create(ctx context.Context, req *machinectlpb.CreateReque
 	}
 	s.f.seq++
 	m := &clusterpb.Placed{
-		Id:     fmt.Sprintf("mch_%d", s.f.seq),
+		Id:     fmt.Sprintf("mch_%020x", s.f.seq),
 		Name:   fmt.Sprintf("mch-%d", s.f.seq),
 		Shape:  &machinepb.Shape{Cpus: size.GetCpus(), Memory: size.GetMemory(), Kind: kind},
 		Inside: inside,
@@ -519,16 +520,19 @@ func (s *fakeInside) Environment(ctx context.Context, req *insidepb.EnvironmentR
 	return m, nil
 }
 
-// fakeClusterEvents is the clusterpb.ClusterServer half: only the event
-// stream, held open until the client hangs up. No event ever arrives — the
-// fake lands every phase move at once, so a wait is answered by the first
-// Get and never follows the stream.
+// fakeClusterEvents is the clusterpb.ClusterServer half: acknowledge the
+// subscription, then hold the stream open until the client hangs up. No event
+// ever arrives — the fake lands every phase move at once, so a wait is
+// answered by the first Get and never follows the stream.
 type fakeClusterEvents struct {
 	f *fakeCluster
 	clusterctlpb.UnimplementedClusterServer
 }
 
 func (s *fakeClusterEvents) Events(req *clusterctlpb.EventsRequest, srv grpc.ServerStreamingServer[clusterctlpb.Event]) error {
+	if err := srv.SendHeader(metadata.MD{}); err != nil {
+		return err
+	}
 	<-srv.Context().Done()
 	return nil
 }

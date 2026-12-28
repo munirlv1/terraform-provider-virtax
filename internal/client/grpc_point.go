@@ -13,6 +13,14 @@ func toPoint(p *machinepb.Point) *Point {
 	out := &Point{
 		ID: p.GetId(), Of: p.GetOf(), Name: p.GetName(), Labels: p.GetLabels(),
 		Tags: p.GetTags(), Ready: p.GetReady(), Failed: p.GetFailed(),
+		Inside: insideFromProto(p.GetInside()),
+	}
+	if shape := p.GetShape(); shape != nil {
+		out.Kind = "oci"
+		if shape.GetKind() == machinepb.Kind_KIND_EFI {
+			out.Kind = "efi"
+		}
+		out.CPUs, out.MemoryBytes = shape.GetCpus(), shape.GetMemory()
 	}
 	if pin := p.GetPinned(); pin != nil {
 		out.Pinned = true
@@ -33,13 +41,16 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 	if err != nil {
 		return nil, wrap("capture point", err)
 	}
+	// Keep the captured point on a readiness error so the provider can
+	// still record its ID in state and destroy can clean it up.
+	created := toPoint(p)
 	waitCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
 	ready, err := call(waitCtx, func() (*machinepb.Point, error) {
 		return c.points.Ready(waitCtx, &pointpb.ReadyRequest{Point: p.GetId()})
 	})
 	if err != nil {
-		return nil, wrap("wait for point ready", err)
+		return created, wrap("wait for point ready", err)
 	}
 	out := toPoint(ready)
 	if out.Failed != "" {

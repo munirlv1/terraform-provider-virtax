@@ -10,7 +10,7 @@ import (
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
-// M3: a fork boots at the point's size. Its plan carries that size; the API
+// A fork boots at the point's size. Its plan carries that size; the API
 // reports it, state takes it, and keepStateUnlessConfigured keeps an unset
 // cpus/memory there instead of planning the schema default.
 func TestForkKeepsPointSize(t *testing.T) {
@@ -27,7 +27,7 @@ func TestForkKeepsPointSize(t *testing.T) {
 	}
 }
 
-// m8: Running and NetworkID follow the API, not whatever the state said.
+// Running and NetworkID follow the API, not whatever the state said.
 func TestMachineStateRunningAndNetworkFromAPI(t *testing.T) {
 	prior := &machineModel{Running: types.BoolValue(true), NetworkID: types.StringValue("net_old")}
 	got := machineState(context.Background(), &client.Machine{ID: "mch_1", Phase: "stopped", NetworkID: "net_new"}, prior, nil)
@@ -36,7 +36,7 @@ func TestMachineStateRunningAndNetworkFromAPI(t *testing.T) {
 	}
 }
 
-// Section 2.3: an explicitly empty configured value is kept when the API
+// An explicitly empty configured value is kept when the API
 // reports none, so it does not plan a replacement on every apply.
 func TestInsideKeepsConfiguredEmptyUser(t *testing.T) {
 	ctx := context.Background()
@@ -57,7 +57,7 @@ func TestInsideKeepsConfiguredEmptyUser(t *testing.T) {
 	}
 }
 
-// Section 2.1: the cluster resizes a running machine only, so a size change
+// The cluster resizes a running machine only, so a size change
 // on a stopped, paused or hibernated machine has to bring it up first.
 func TestPhaseChange(t *testing.T) {
 	tests := []struct {
@@ -87,9 +87,9 @@ func TestPhaseChange(t *testing.T) {
 	}
 }
 
-// Section 2.3: a machine still moving to its wanted phase refuses another
+// A machine still moving to its wanted phase refuses another
 // move or a resize, so Update waits for the phase it is wanted in first. The
-// two windows the review reproduced are a starting machine with a plan that
+// two windows observed during review are a starting machine with a plan that
 // wants it stopped, and a stopping machine with a plan that wants it running.
 func TestPhaseSettled(t *testing.T) {
 	tests := []struct {
@@ -113,7 +113,7 @@ func TestPhaseSettled(t *testing.T) {
 	}
 }
 
-// M4: a read reports the inside the cluster has, and an import (no prior
+// A read reports the inside the cluster has, and an import (no prior
 // state) maps it without the boot image's own command, args and variables.
 func TestMachineStateInside(t *testing.T) {
 	ctx := context.Background()
@@ -202,7 +202,7 @@ func TestEgressChanged(t *testing.T) {
 	}
 }
 
-// M4: hostState reports a detached host as no machine; port is still the API's.
+// hostState reports a detached host as no machine; port is still the API's.
 func TestHostState(t *testing.T) {
 	prior := &hostModel{MachineID: types.StringValue("mch_1"), Port: types.Int64Value(80)}
 	got := hostState(context.Background(), &client.Host{ID: "hst_1", Port: 8080}, prior)
@@ -218,7 +218,7 @@ func TestHostState(t *testing.T) {
 	}
 }
 
-// G1: a port the API reports without a target is detached; state nulls only
+// A port the API reports without a target is detached; state nulls only
 // machine_id (so the detach shows) and keeps net/target_port, which the plan
 // carries from the schema defaults.
 func TestPublicPortStateDetached(t *testing.T) {
@@ -245,7 +245,7 @@ func TestPublicPortStateDetached(t *testing.T) {
 	}
 }
 
-// G2: an explicitly empty inside collection is absent from the API's answer;
+// An explicitly empty inside collection is absent from the API's answer;
 // state keeps the configured empty value so the plan does not replace forever.
 func TestInsideEmptyCollections(t *testing.T) {
 	ctx := context.Background()

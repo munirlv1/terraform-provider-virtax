@@ -55,7 +55,7 @@ resource "virtax_disk" "fork_boot" {
 - `ready` (Boolean) Whether the disk is ready.
 - `architecture` (String) Disk architecture reported by the cluster.
 - `lost` (Boolean) True when the worker that had the disk's newest writes lost its local store (virtax rules 12). The disk can only be removed while it is lost; every other use is refused by the cluster. When its worker's store serves the disk again it is found and used as before.
-- `lost_worker` (String) Name of the worker whose local store lost the disk's newest writes, empty when the disk is not lost.
+- `lost_worker` (String) Name of the worker whose local store lost the disk's newest writes, null (unset) when the disk is healthy (`lost = false`).
 
 ## Import
 

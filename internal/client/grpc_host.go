@@ -51,13 +51,16 @@ func (c *grpcClient) CreateHost(ctx context.Context, spec HostSpec) (*Host, erro
 	if err != nil {
 		return nil, wrap("create host", err)
 	}
+	// Keep the created host on a readiness error so the provider can
+	// still record its ID in state and destroy can clean it up.
+	created := toHost(h)
 	waitCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
 	ready, err := call(waitCtx, func() (*clusterpb.Host, error) {
 		return c.hosts.Ready(waitCtx, &hostpb.ReadyRequest{Host: h.GetId()})
 	})
 	if err != nil {
-		return nil, wrap("wait for host ready", err)
+		return created, wrap("wait for host ready", err)
 	}
 	return toHost(ready), nil
 }

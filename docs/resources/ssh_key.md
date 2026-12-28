@@ -8,15 +8,19 @@ description: |-
 # virtax_ssh_key
 
 A public key authorized at an SSH gateway (`vx gateway create`). A gateway
-keeps each public key once and refuses a second copy, so where the key is
-already there the resource adopts it as the cluster has it. `users` and `name`
-are fixed when a key is authorized, so a configuration that differs from the
-adopted key's replaces the key on the next apply. Destroying the resource
-revokes the key (`Gateway/Revoke`).
+keeps each public key once. When authorize returns the typed `KeyTwice`
+duplicate error, Create refuses to adopt the existing key: import it into this
+configuration instead, or revoke it explicitly before applying. This prevents
+that duplicate-error path from adopting a replacement's predecessor and then
+revoking the same key during destroy; successful duplicate authorize semantics
+were not live-verified. `users` and `name` are fixed when a key is authorized,
+so changing either forces replacement. Destroying the resource revokes the key
+(`Gateway/Revoke`).
 
-Read looks the key up among the gateway's keys by its public key and refreshes
-`id`, `fingerprint`, `users` and `name` from the cluster, so a key revoked with
-`vx gateway revoke` drops from state and the next plan recreates it.
+Read looks up the stored `shk_` ID at the configured gateway first, falling
+back to public-key text when no ID is stored, and verifies the returned ID. It
+refreshes `id`, `fingerprint`, `users` and `name` from the cluster, so a key
+revoked with `vx gateway revoke` drops from state and the next plan recreates it.
 
 ## Example Usage
 
@@ -33,12 +37,12 @@ resource "virtax_ssh_key" "deploy" {
 
 ### Required
 
-- `gateway_id` (String) ID of the SSH gateway. Forces replacement when changed.
-- `public_key` (String) The key, as in `id_ed25519.pub` (`ssh-ed25519 AAAA… comment`). Forces replacement when changed; a trailing newline from `file()` does not.
+- `gateway_id` (String, Required) Non-empty ID of the SSH gateway. Forces replacement when changed.
+- `public_key` (String) The key, as in `id_ed25519.pub` (`ssh-ed25519 AAAA… comment`). Key identity is the type and material, so comments and surrounding whitespace are ignored; changing either does not force replacement. Changing the key type or material does. A trailing newline from `file()` does not.
 
 ### Optional
 
-- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement: on a key the gateway already had the first apply adopts the cluster's users and the next one replaces the key.
+- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement.
 - `name` (String) What to call the key. As with `users`, fixed when the key is authorized; changing it forces replacement. `name = ""` is the cluster's no-name and is kept in state.
 
 ### Read-Only
@@ -58,7 +62,8 @@ terraform import virtax_ssh_key.deploy 'gtw_...|shk_...'
 
 The import lists the gateway's keys (`Gateway/Get`) to find the key, writes
 the cluster's real `shk_` id, fingerprint, users and name, and the next plan
-is empty. A gateway that keeps more than one copy of a key cannot be imported
+is empty when configuration matches the imported values (apart from the
+explicit-empty exception below). A gateway that keeps more than one copy of a key cannot be imported
 by its text; give the `shk_` id instead.
 
 An import holds no value for an explicitly empty `users = []` or `name = ""`,

@@ -6,7 +6,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -56,10 +55,13 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"pinned": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
-				Default:  booldefault.StaticBool(false),
+				PlanModifiers: []planmodifier.Bool{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{boolValue: false},
+				},
 				Description: "Whether the cluster keeps the point on workers, so any worker can fork a " +
 					"machine from it without moving anything first (Point/Pin). A pinned point is kept " +
-					"on every worker of its architecture.",
+					"on every worker of its architecture. Defaults to false.",
 			},
 		}),
 	}
@@ -101,14 +103,17 @@ func (r *pointResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.client.CapturePoint(ctx, plan.MachineID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	p, err := r.client.CapturePoint(ctx, plan.MachineID.ValueString(), described)
 	if p != nil && err == nil && plan.Pinned.ValueBool() {
 		pinned, perr := r.client.PinPoint(ctx, p.ID, nil)
-		if perr != nil {
-			err = perr
-		} else {
+		if pinned != nil {
 			p = pinned
 		}
+		err = perr
 	}
 	if p != nil {
 		resp.Diagnostics.Append(resp.State.Set(ctx, pointState(ctx, p, &plan))...)
@@ -131,23 +136,34 @@ func (r *pointResource) Read(ctx context.Context, req resource.ReadRequest, resp
 }
 
 func (r *pointResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan pointModel
+	var plan, state pointModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.client.UpdatePoint(ctx, plan.ID.ValueString(), plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	p, err := r.client.UpdatePoint(ctx, plan.ID.ValueString(), described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update point failed", err.Error())
 		return
 	}
 	if plan.Pinned.ValueBool() != p.Pinned {
+		var next *client.Point
 		if plan.Pinned.ValueBool() {
-			p, err = r.client.PinPoint(ctx, plan.ID.ValueString(), nil)
+			next, err = r.client.PinPoint(ctx, plan.ID.ValueString(), nil)
 		} else {
-			p, err = r.client.UnpinPoint(ctx, plan.ID.ValueString())
+			next, err = r.client.UnpinPoint(ctx, plan.ID.ValueString())
+		}
+		if next != nil {
+			p = next
 		}
 		if err != nil {
+			// Metadata was updated, but the pin was not confirmed.
+			resp.Diagnostics.Append(resp.State.Set(ctx, pointState(ctx, p, &state))...)
 			resp.Diagnostics.AddError("Change point pin failed", err.Error())
 			return
 		}

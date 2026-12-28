@@ -37,6 +37,7 @@ func describedAttrs() map[string]schema.Attribute {
 			Optional:    true,
 			Computed:    true,
 			ElementType: types.StringType,
+			Validators:  []validator.Map{nonNullStringElements{}},
 			PlanModifiers: []planmodifier.Map{
 				mapplanmodifier.UseStateForUnknown(),
 			},
@@ -47,6 +48,7 @@ func describedAttrs() map[string]schema.Attribute {
 			Optional:    true,
 			Computed:    true,
 			ElementType: types.StringType,
+			Validators:  []validator.List{nonNullStringElements{}},
 			PlanModifiers: []planmodifier.List{
 				listplanmodifier.UseStateForUnknown(),
 			},
@@ -75,14 +77,14 @@ func optionalString(v string) types.String {
 	return types.StringValue(v)
 }
 
-// adoptWhenEmpty lets an imported object adopt an immutable attribute from
-// configuration when the API cannot report it back (for example, a fork's
-// point_id after the machine has started), while still replacing on any real
-// change between two known values.
+// adoptWhenEmpty preserves immutable-source values on reads and requires
+// replacement when an existing object gains or changes one. Import refresh has
+// non-null prior state too, so configuration cannot be adopted there without
+// risking an update for which no source-changing RPC exists.
 type adoptWhenEmpty struct{}
 
 func (adoptWhenEmpty) Description(context.Context) string {
-	return "Adopt a configured value when the state has none, otherwise require replacement on change."
+	return "Keep an immutable source on reads and require replacement when an existing object gains or changes one."
 }
 
 func (adoptWhenEmpty) MarkdownDescription(ctx context.Context) string {
@@ -90,27 +92,84 @@ func (adoptWhenEmpty) MarkdownDescription(ctx context.Context) string {
 }
 
 func (adoptWhenEmpty) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.StateValue.IsNull() && !req.ConfigValue.IsNull() && !req.ConfigValue.IsUnknown() {
+	newResource := req.State.Raw.IsNull()
+	stateAbsent := req.StateValue.IsNull() || !req.StateValue.IsUnknown() && req.StateValue.ValueString() == ""
+	configAbsent := req.ConfigValue.IsNull() || !req.ConfigValue.IsUnknown() && req.ConfigValue.ValueString() == ""
+	if stateAbsent && !configAbsent && !req.ConfigValue.IsUnknown() {
+		if !newResource {
+			resp.RequiresReplace = true
+			return
+		}
 		resp.PlanValue = req.ConfigValue
 		resp.RequiresReplace = false
 		return
 	}
 	if req.PlanValue.IsUnknown() {
-		// The value may resolve to one the state does not hold, and a plan that
-		// says update fails at apply with "inconsistent final plan" when it
-		// does: the replacement is planned from a null prior, so its computed
-		// attributes come back unknown where the plan had them known. Planning
-		// the replacement now is what the framework's own RequiresReplace does
-		// with an unknown value. With nothing in state to differ from (an
-		// import, or an empty disk gaining a source), there is no such plan to
-		// disagree with: the value is adopted at apply, once it is known, the
-		// same way a known one is adopted at plan.
-		if !req.StateValue.IsNull() {
+		// An unknown source on an existing object may resolve differently from
+		// state, so plan replacement now rather than fail with an inconsistent
+		// final plan at apply. A new object has no prior source to disagree with.
+		if !newResource {
 			resp.RequiresReplace = true
 		}
 		return
 	}
-	if !req.StateValue.IsNull() && !req.PlanValue.Equal(req.StateValue) {
+	// Null and "" both mean no immutable source. Keep the configured
+	// representation in state without replacing an otherwise unchanged object.
+	if stateAbsent && (req.PlanValue.IsNull() || !req.PlanValue.IsUnknown() && req.PlanValue.ValueString() == "") {
+		resp.PlanValue = req.ConfigValue
+		return
+	}
+	if !stateAbsent && !req.PlanValue.Equal(req.StateValue) {
+		resp.RequiresReplace = true
+	}
+}
+
+// adoptOriginWhenEmpty is the machine point_id's adoptWhenEmpty: an origin the
+// state does not hold is adopted from the configuration in place, on a new
+// machine and after an import. The cluster clears a fork's origin once the
+// fork has run, so importing one leaves point_id null, and the origin it
+// names is the machine's real one. The update RPC carries no source field, so
+// adoption misrepresents nothing; a replacement would keep the fork's copied
+// boot disk (its own resource), which a fork of the point can no longer start
+// once written. A change between two known origins still replaces, as does
+// any disk source (image, url, copy_of), which adoptWhenEmpty guards.
+type adoptOriginWhenEmpty struct{}
+
+func (adoptOriginWhenEmpty) Description(context.Context) string {
+	return "Adopt a configured fork origin when the state holds none; require replacement when a known origin changes."
+}
+
+func (a adoptOriginWhenEmpty) MarkdownDescription(ctx context.Context) string {
+	return a.Description(ctx)
+}
+
+func (adoptOriginWhenEmpty) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	stateAbsent := req.StateValue.IsNull() || !req.StateValue.IsUnknown() && req.StateValue.ValueString() == ""
+	configAbsent := req.ConfigValue.IsNull() || !req.ConfigValue.IsUnknown() && req.ConfigValue.ValueString() == ""
+	if stateAbsent && !configAbsent {
+		// Adopt the configured origin in place. A configured unknown stays
+		// unknown here and is adopted at apply, once it resolves: there is no
+		// prior origin to disagree with, so the plan cannot become
+		// inconsistent.
+		resp.PlanValue = req.ConfigValue
+		resp.RequiresReplace = false
+		return
+	}
+	if req.PlanValue.IsUnknown() {
+		// An unknown expression over a known origin may resolve to another
+		// one: plan the replacement now rather than fail at apply.
+		if !req.State.Raw.IsNull() && !stateAbsent {
+			resp.RequiresReplace = true
+		}
+		return
+	}
+	// Null and "" both mean no origin. Keep the configured representation in
+	// state without replacing an otherwise unchanged machine.
+	if stateAbsent && (req.PlanValue.IsNull() || !req.PlanValue.IsUnknown() && req.PlanValue.ValueString() == "") {
+		resp.PlanValue = req.ConfigValue
+		return
+	}
+	if !stateAbsent && !req.PlanValue.Equal(req.StateValue) {
 		resp.RequiresReplace = true
 	}
 }
@@ -123,10 +182,12 @@ type keepStateUnlessConfigured struct{}
 
 // defaultWhenNew gives an optional+computed attribute its default only when
 // the resource is new. A static default also applies on update, where a value
-// the cluster chose (a fork's size or kind) must survive.
+// the cluster chose (a fork's size or kind, an imported pinned or running
+// flag) must survive.
 type defaultWhenNew struct {
 	stringValue string
 	int64Value  int64
+	boolValue   bool
 }
 
 func (d defaultWhenNew) Description(context.Context) string {
@@ -146,6 +207,12 @@ func (d defaultWhenNew) PlanModifyString(_ context.Context, req planmodifier.Str
 func (d defaultWhenNew) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
 	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
 		resp.PlanValue = types.Int64Value(d.int64Value)
+	}
+}
+
+func (d defaultWhenNew) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+		resp.PlanValue = types.BoolValue(d.boolValue)
 	}
 }
 
@@ -249,11 +316,10 @@ func adoptEmptyString(value types.String, prior types.String) types.String {
 // mean the same to the API: the update that drops it from state is not a
 // replacement.
 //
-// A plan value that is unknown on an existing machine is a replacement: the
-// configured value may resolve to a different one, and a plan that says update
-// fails at apply with "inconsistent final plan" when it does. Planning the
-// replacement now is what the framework's own RequiresReplace does with an
-// unknown value.
+// An omitted value whose plan became unknown is restored from prior state,
+// including typed null. Any other unknown on an existing machine is a
+// replacement: it may resolve differently, and an update would fail at apply
+// with "inconsistent final plan" when it does.
 type requiresReplaceUnlessEmpty struct{}
 
 func (requiresReplaceUnlessEmpty) Description(context.Context) string {
@@ -267,6 +333,10 @@ func (r requiresReplaceUnlessEmpty) MarkdownDescription(ctx context.Context) str
 func (requiresReplaceUnlessEmpty) PlanModifyList(_ context.Context, req planmodifier.ListRequest, resp *planmodifier.ListResponse) {
 	if req.PlanValue.IsUnknown() {
 		if !req.State.Raw.IsNull() {
+			if req.ConfigValue.IsNull() {
+				resp.PlanValue = req.StateValue
+				return
+			}
 			resp.RequiresReplace = true
 		}
 		return
@@ -285,6 +355,10 @@ func (requiresReplaceUnlessEmpty) PlanModifyList(_ context.Context, req planmodi
 func (requiresReplaceUnlessEmpty) PlanModifyMap(_ context.Context, req planmodifier.MapRequest, resp *planmodifier.MapResponse) {
 	if req.PlanValue.IsUnknown() {
 		if !req.State.Raw.IsNull() {
+			if req.ConfigValue.IsNull() {
+				resp.PlanValue = req.StateValue
+				return
+			}
 			resp.RequiresReplace = true
 		}
 		return
@@ -318,6 +392,10 @@ func (r requiresReplaceUnlessEmptyString) MarkdownDescription(ctx context.Contex
 func (requiresReplaceUnlessEmptyString) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.PlanValue.IsUnknown() {
 		if !req.State.Raw.IsNull() {
+			if req.ConfigValue.IsNull() {
+				resp.PlanValue = req.StateValue
+				return
+			}
 			resp.RequiresReplace = true
 		}
 		return
@@ -356,6 +434,10 @@ func (r requiresReplaceUnlessEmptyOrEmptyUser) MarkdownDescription(ctx context.C
 func (requiresReplaceUnlessEmptyOrEmptyUser) PlanModifyList(_ context.Context, req planmodifier.ListRequest, resp *planmodifier.ListResponse) {
 	if req.PlanValue.IsUnknown() {
 		if !req.State.Raw.IsNull() {
+			if req.ConfigValue.IsNull() {
+				resp.PlanValue = req.StateValue
+				return
+			}
 			resp.RequiresReplace = true
 		}
 		return
@@ -388,12 +470,17 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 	for i := range planned {
 		p, okP := planned[i].(types.Object)
 		s, okS := held[i].(types.Object)
-		if !okP || !okS || p.IsNull() || s.IsNull() {
+		if !okP || !okS || p.IsNull() || s.IsNull() || p.IsUnknown() || s.IsUnknown() {
 			return false
 		}
 		pAttrs, sAttrs := p.Attributes(), s.Attributes()
 		for name, pVal := range pAttrs {
 			sVal := sAttrs[name]
+			// Unknown attributes compare equal to other unknowns of the same
+			// type, but cannot be shown to differ only by an empty user.
+			if pVal.IsUnknown() || sVal.IsUnknown() {
+				return false
+			}
 			if pVal.Equal(sVal) {
 				continue
 			}
@@ -484,9 +571,8 @@ func clientOf(data any, diags *diag.Diagnostics) client.Client {
 }
 
 // idPrefixes are the prefixes the cluster puts on each object kind's IDs
-// (vx: net_, dsk_, mch_, pnt_, hst_, prt_). An import ID that begins with its
-// kind's prefix, or has no "_" at all, is the id; anything else is taken to be
-// the object's name.
+// (vx: net_, dsk_, mch_, pnt_, hst_, prt_). Only the resource's own complete
+// ID shape selects direct ID lookup; everything else is an exact object name.
 var idPrefixes = map[string]string{
 	"network":             "net_",
 	"disk":                "dsk_",
@@ -496,27 +582,45 @@ var idPrefixes = map[string]string{
 	"registry credential": "rgc_",
 }
 
-// importTarget says how to read an import argument: as an id, as a name, or
-// as neither (a typo, such as another kind's id).
+// importTarget says whether to read an import argument as an id or a name.
 type importTarget int
 
 const (
 	importAsID importTarget = iota
 	importAsName
-	importAsUnknown
 )
 
-// virtax ids are "<prefix>_<hex>". A value carrying this kind's prefix is the
-// id. Otherwise it is a name when it holds no "_" (names like "web" or
-// "base-point"), and neither when it does (e.g. a disk id given to a network).
+// Virtax ids are "<prefix>_<20 lowercase hex>". Only this kind's full id
+// shape is an id; anything else is a descriptive name, including one that
+// resembles another kind's id or has a short hexadecimal suffix.
 func importTargetOf(kind, s string) importTarget {
-	if strings.HasPrefix(s, idPrefixes[kind]) {
+	prefix := idPrefixes[kind]
+	suffix := strings.TrimPrefix(s, prefix)
+	if suffix != s && len(suffix) == 20 && isHexString(suffix) {
 		return importAsID
 	}
-	if !strings.ContainsRune(s, '_') {
-		return importAsName
+	return importAsName
+}
+
+func isHexString(s string) bool {
+	for _, r := range s {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+			return false
+		}
 	}
-	return importAsUnknown
+	return true
+}
+
+// originOf reports the fork origin an API machine value carries. The cluster
+// also sets machine.from to "<machine-id>.<snapshot>" while a machine is
+// hibernated — provenance of its memory snapshot, not a fork origin — so only
+// a value shaped like a point ID (pnt_<20 lowercase hex>) counts. A fork that
+// has run reports no origin at all, which reads the same as an unrelated one.
+func originOf(m *client.Machine) string {
+	if m == nil || importTargetOf("point", m.FromPoint) != importAsID {
+		return ""
+	}
+	return m.FromPoint
 }
 
 // importByNameOrID implements import by ID or, when the ID does not look like
@@ -529,10 +633,6 @@ func importByNameOrID[T any](ctx context.Context, kind, idOrName string,
 	resp *resource.ImportStateResponse) {
 	id := idOrName
 	switch importTargetOf(kind, idOrName) {
-	case importAsUnknown:
-		resp.Diagnostics.AddError("Import "+kind+" failed",
-			fmt.Sprintf("%q is neither a %s id nor a name (names have no \"_\"): ids look like %s....", idOrName, kind, idPrefixes[kind]))
-		return
 	case importAsName:
 		items, err := list(ctx, &client.Matching{Name: idOrName})
 		if err != nil {
@@ -571,9 +671,7 @@ func importByNameOrID[T any](ctx context.Context, kind, idOrName string,
 // caller then removes it from state so Terraform plans a recreate.
 func gone(err error) bool {
 	return errors.Is(err, client.ErrNotFound)
-}
-
-// readState is what every resource Read fills in: the framework's two
+} // readState is what every resource Read fills in: the framework's two
 // diagnostics handles and the type-aware state store.
 type readState struct {
 	diags  *diag.Diagnostics
@@ -606,6 +704,41 @@ func trackedDelete(ctx context.Context, id string, remove func(context.Context, 
 	}
 }
 
+// nonNullStringElements rejects null strings in a known list or map. Unknown
+// elements and collections are left for apply, where conversion still guards
+// every RPC.
+type nonNullStringElements struct{}
+
+func (nonNullStringElements) Description(context.Context) string {
+	return "must not contain null string elements"
+}
+
+func (v nonNullStringElements) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (nonNullStringElements) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for i, element := range req.ConfigValue.Elements() {
+		if element.IsNull() {
+			resp.Diagnostics.AddAttributeError(req.Path.AtListIndex(i), "Invalid value", "must not be null.")
+		}
+	}
+}
+
+func (nonNullStringElements) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key, element := range req.ConfigValue.Elements() {
+		if element.IsNull() {
+			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid value", "must not be null.")
+		}
+	}
+}
+
 // oneOfString validates that a string attribute is one of the allowed values.
 type oneOfString []string
 
@@ -634,11 +767,13 @@ func (v oneOfString) ValidateString(_ context.Context, req validator.StringReque
 	)
 }
 
-// nonEmptyString rejects an empty string on an attribute that must be omitted
+// nonEmptyString rejects a blank string on an attribute that must be omitted
 // rather than set to "": the API treats an empty value as a missing field.
 type nonEmptyString struct{ hint string }
 
-func (nonEmptyString) Description(context.Context) string { return "must not be empty" }
+func (nonEmptyString) Description(context.Context) string {
+	return "must not be empty or whitespace-only"
+}
 
 func (nonEmptyString) MarkdownDescription(ctx context.Context) string {
 	return nonEmptyString{}.Description(ctx)
@@ -648,8 +783,8 @@ func (v nonEmptyString) ValidateString(_ context.Context, req validator.StringRe
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	if req.ConfigValue.ValueString() == "" {
-		msg := "must not be empty"
+	if strings.TrimSpace(req.ConfigValue.ValueString()) == "" {
+		msg := "must not be empty or whitespace-only"
 		if v.hint != "" {
 			msg += ": " + v.hint
 		}

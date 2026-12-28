@@ -1,10 +1,9 @@
 # Demo: network + disk + machine
 
 A small demo stack: a network, an nginx boot disk, and a running microVM.
-Applying it against the test cluster took around 19 seconds (mostly the
-image fetch and the boot); the walkthrough video below runs 54 seconds.
 
 ```sh
+terraform init   # not needed with dev_overrides (see the main README)
 terraform apply
 terraform output machine_phase   # running
 terraform output machine_ip

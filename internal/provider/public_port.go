@@ -7,10 +7,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -52,12 +50,15 @@ func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Description:   "Name of the cluster's port range, e.g. from `vx range list`.",
 			},
 			"protocol": schema.StringAttribute{
-				Optional:      true,
-				Computed:      true,
-				Default:       stringdefault.StaticString("tcp"),
-				PlanModifiers: replace,
-				Validators:    []validator.String{oneOfString{"tcp", "udp"}},
-				Description:   "\"tcp\" or \"udp\".",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{stringValue: "tcp"},
+					stringplanmodifier.RequiresReplace(),
+				},
+				Validators:  []validator.String{oneOfString{"tcp", "udp"}},
+				Description: "\"tcp\" or \"udp\". Defaults to tcp.",
 			},
 			"address": schema.StringAttribute{
 				Optional:      true,
@@ -78,21 +79,28 @@ func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Description: "Machine the port routes to. Changing it re-points in place.",
 			},
 			"net": schema.StringAttribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString("net0"),
-				Description: "Net device name on the machine.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{stringValue: "net0"},
+				},
+				Description: "Net device name on the machine. Defaults to net0.",
 			},
 			"target_port": schema.Int64Attribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(80),
-				Validators:  []validator.Int64{intBetween{1, 65535}},
-				Description: "Port inside the machine.",
+				Optional:   true,
+				Computed:   true,
+				Validators: []validator.Int64{intBetween{1, 65535}},
+				PlanModifiers: []planmodifier.Int64{
+					keepStateUnlessConfigured{},
+					defaultWhenNew{int64Value: 80},
+				},
+				Description: "Port inside the machine. Defaults to 80.",
 			},
 			"from": schema.ListAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
+				Validators:  []validator.List{nonNullStringElements{}},
 				Description: "Address blocks allowed to reach the port; empty means everyone.",
 			},
 		}),
@@ -175,6 +183,9 @@ func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequ
 		From:      listStrings(ctx, plan.From, &resp.Diagnostics),
 		Described: plan.toClient(ctx, &resp.Diagnostics),
 	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if !plan.Port.IsNull() && !plan.Port.IsUnknown() {
 		spec.Port = uint32(plan.Port.ValueInt64())
 	}
@@ -207,7 +218,12 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	id := plan.ID.ValueString()
-	p, err := r.client.UpdatePort(ctx, id, plan.toClient(ctx, &resp.Diagnostics))
+	described := plan.toClient(ctx, &resp.Diagnostics)
+	from := listStrings(ctx, plan.From, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	p, err := r.client.UpdatePort(ctx, id, described)
 	if err != nil {
 		resp.Diagnostics.AddError("Update public port failed", err.Error())
 		return
@@ -215,16 +231,27 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 	if !plan.MachineID.Equal(state.MachineID) ||
 		plan.Net.ValueString() != state.Net.ValueString() ||
 		plan.TargetPort.ValueInt64() != state.TargetPort.ValueInt64() {
-		p, err = r.client.PointPort(ctx, id, portTargetFromModel(plan))
-		if err != nil {
-			resp.Diagnostics.AddError("Route public port failed", err.Error())
+		next, routeErr := r.client.PointPort(ctx, id, portTargetFromModel(plan))
+		if next != nil {
+			p = next
+		}
+		if routeErr != nil {
+			// Metadata was updated, but the new route was not confirmed.
+			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
+			resp.Diagnostics.AddError("Route public port failed", routeErr.Error())
 			return
 		}
 	}
 	if !plan.From.Equal(state.From) {
-		p, err = r.client.AllowPort(ctx, id, listStrings(ctx, plan.From, &resp.Diagnostics))
-		if err != nil {
-			resp.Diagnostics.AddError("Allow public port failed", err.Error())
+		next, allowErr := r.client.AllowPort(ctx, id, from)
+		if next != nil {
+			p = next
+		}
+		if allowErr != nil {
+			// Keep a confirmed route; the last remote object still reports the
+			// allow-list, while prior state supplies values the API omits.
+			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
+			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
 			return
 		}
 	}

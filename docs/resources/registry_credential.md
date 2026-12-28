@@ -8,8 +8,9 @@ description: |-
 # virtax_registry_credential
 
 A sign-in for a registry of private images. The password is not held here: it
-points at a secret in a `virtax_secret_store`, so no password is ever in plans
-or state.
+points at a secret in a `virtax_secret_store`; this resource stores only the
+reference, not the password. The secret store itself retains configured values
+in Terraform state, so protect that state.
 
 ## Example Usage
 

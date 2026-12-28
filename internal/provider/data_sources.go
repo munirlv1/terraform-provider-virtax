@@ -240,7 +240,7 @@ func (d *diskDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			},
 			"lost_worker": schema.StringAttribute{
 				Computed:    true,
-				Description: "Name of the worker whose local store lost the disk's newest writes, empty when the disk is not lost.",
+				Description: "Name of the worker whose local store lost the disk's newest writes, null when the disk is not lost.",
 			},
 			"labels": schema.MapAttribute{Computed: true, ElementType: types.StringType},
 			"tags":   schema.ListAttribute{Computed: true, ElementType: types.StringType},

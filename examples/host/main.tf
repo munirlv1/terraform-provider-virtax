@@ -14,9 +14,9 @@ variable "hostname" {
   description = "A name managed by the cluster's DNS zone, or one you point at the host's DNS addresses yourself. Only read by the commented-out host resource below."
 }
 
-# Route the hostname to a machine's port. Creating a host waits for its
-# certificate and for the name to resolve, so the cluster needs a hosted zone
-# (or you must point the name at the address the host reports).
+# Route the hostname to a machine's port. Creating a host waits for the name to
+# resolve and, in TLS mode, for its certificate, so the cluster needs a hosted
+# zone (or you must point the name at the address the host reports).
 #
 # resource "virtax_host" "app" {
 #   hostname   = var.hostname

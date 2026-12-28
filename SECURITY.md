@@ -15,9 +15,10 @@ it before a fix exists.
 ## What counts as a vulnerability
 
 - **Secret leakage handled by the provider.** The provider handles API keys,
-  secret-store values, and registry passwords. A flaw that causes any of
-  these to be printed in plan output, logs, or error messages, or written
-  somewhere they should not be, is a vulnerability.
+  secret-store values, and registry secret references. A provider flaw that
+  exposes these values is a vulnerability. Terraform's
+  `Sensitive` marking controls normal plan/output rendering; it does not
+  sanitize arbitrary server errors or debug logs.
 - **Authentication bypass on a cluster.** Anything that lets a caller act on
   a cluster without valid credentials, or with another tenant's credentials.
 - **Cross-resource configuration.** A configuration that makes the provider
@@ -29,9 +30,10 @@ These are documented modes with explicit warnings, not flaws:
 
 - **Plaintext endpoints inside the cluster network.** The provider can talk
   to a control API over plain HTTP/gRPC inside a trusted cluster network.
-  This is a documented deployment mode, warned about in the README.
-- **Secrets in Terraform state.** Sensitive values (`api_key`, secret-store
-  values) are marked `Sensitive` so they never appear in plan output or logs,
-  but Terraform stores them in your state file. Encrypting state at rest is
-  the documented recommendation; the provider cannot change how Terraform
-  persists state.
+  This documented mode carries the API key without transport encryption; the
+  provider emits a runtime warning and `docs/index.md` describes the risk.
+- **Secrets in Terraform state.** Secret-store values are marked `Sensitive`
+  and Terraform stores them in state. The provider API key is sensitive
+  provider configuration, not a resource-state attribute. `Sensitive` controls
+  normal plan/output rendering, not arbitrary errors or debug logs. Encrypt
+  state at rest; the provider cannot change how Terraform persists it.

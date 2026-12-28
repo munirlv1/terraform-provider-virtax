@@ -21,8 +21,14 @@ go test ./... -count=1 -race
 gofmt -l .   # expect no output
 ```
 
-Unit tests need no cluster and no credentials; CI runs exactly these steps on
-every push and pull request.
+Unit tests need no cluster and no credentials: resources run against an
+in-memory fake of the control API
+([`internal/provider/fake_cluster_test.go`](internal/provider/fake_cluster_test.go)),
+with full CRUD/import lifecycles for network, disk, and machine in
+[`internal/provider/integration_test.go`](internal/provider/integration_test.go).
+CI runs on pushes to `main` and
+pull requests: formatting, build, vet, unit tests, lint, govulncheck
+(non-blocking), and the provider binary build.
 
 ## Acceptance tests need a cluster
 
@@ -33,12 +39,22 @@ against a cluster you provide. It is run manually, not on every push:
 ```sh
 export VIRTAX_API=...        # as `vx` takes it
 export VIRTAX_API_KEY=...    # `vx key create`
+export TF_CLI_CONFIG_FILE=... # dev_overrides config for this provider
 ./scripts/acceptance.sh
+
+# Also required on PATH: terraform, vx, jq, openssl, python3, ssh-keygen.
 ```
 
-It creates and destroys real machines, disks, points, and the rest, and ends
-by checking the cluster's inventories are empty again. Run it against a
-cluster you are allowed to wipe.
+It creates and destroys real machines, disks, points, and the rest. Most
+scenarios finish with a clean plan and destroy; validate-only,
+expected-failure, and conditional scenarios are exceptions. The final check
+prints cluster-wide inventory totals and fails for leftover
+`acc-`-prefixed objects, exact IDs tracked by the run, or inventory/tool
+failures. It does not require
+all inventories to be empty or restore unrelated pre-existing objects. Run
+it only against a disposable cluster you are allowed to wipe. A skipped TLS
+scenario is reported in the final output; `ACCEPTANCE-OK` is not evidence that
+every scenario ran or that the current changes were live-verified.
 
 ### Trying a change with Terraform directly
 
@@ -50,7 +66,7 @@ go build -o terraform-provider-virtax .
 cat > /tmp/dev.tfrc <<'TF'
 provider_installation {
   dev_overrides {
-    "munirlv1/virtax" = "/absolute/path/to/terraform-provider-virtax"
+    "munirlv1/virtax" = "/absolute/path/to/repository"
   }
   direct {}
 }
@@ -59,10 +75,18 @@ export TF_CLI_CONFIG_FILE=/tmp/dev.tfrc
 cd examples/demo && terraform apply
 ```
 
+The override value is the directory containing `terraform-provider-virtax`,
+not the executable's path. Replace `/absolute/path/to/repository` above with
+the directory where the build command placed the binary.
+
 ## Regenerating gRPC clients
 
 `internal/gen/` is committed, so this is only needed after a change under
-`proto/`:
+`proto/`. Install `protoc` and the Google well-known includes
+(`google/protobuf/*.proto`) as well as the Go plugins. The script checks the
+include directories beside `protoc`, `/usr/include`, and `/usr/local/include`;
+for a nonstandard location, set `PROTOC_INCLUDE` to the directory containing
+`google/protobuf/`:
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6
@@ -85,10 +109,12 @@ The Registry serves everything under `docs/`:
   `machine.md` for `virtax_machine`).
 - `docs/guides/` — longer-form guides.
 
-Every page carries YAML frontmatter with `page_title` and `description`,
-plus a `subcategory` grouping pages in the Registry navigation (Machines,
-Networking, Storage, Secrets, Access; guides use Guides). Resource and data
-source pages have an `Example Usage` section and a `Schema` section, and
+Resource, data-source, and guide pages carry YAML frontmatter with
+`page_title` and `description`, plus a `subcategory` grouping pages in the
+Registry navigation (Machines, Networking, Storage, Secrets, Access; guides use
+Guides). The provider index (`docs/index.md`) is the exception: it has no
+`subcategory`. Resource and data-source pages have an `Example Usage` section
+and a `Schema` section, and
 resource pages document their import id format in an `Import` section.
 
 Keep the docs pages and the schema descriptions in `internal/provider/` in

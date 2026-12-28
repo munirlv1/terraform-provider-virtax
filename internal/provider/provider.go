@@ -51,7 +51,7 @@ func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 			"api_key": providerschema.StringAttribute{
 				Optional:  true,
 				Sensitive: true,
-				Description: "API key secret (vx key create), sent as a Bearer token on every call. " +
+				Description: "API key secret (vx key create). When non-empty, sent as a Bearer token on API calls. " +
 					"Defaults to VIRTAX_API_KEY.",
 			},
 			"ca_cert_file": providerschema.StringAttribute{
