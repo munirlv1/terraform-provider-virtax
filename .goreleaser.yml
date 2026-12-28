@@ -8,10 +8,6 @@ version: 2
 
 project_name: terraform-provider-virtax
 
-before:
-  hooks:
-    - go mod tidy
-
 builds:
   - id: terraform-provider-virtax
     binary: '{{ .ProjectName }}_v{{ .Version }}'

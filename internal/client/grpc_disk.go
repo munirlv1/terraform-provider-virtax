@@ -9,15 +9,7 @@ import (
 )
 
 func toDisk(d *machinepb.Disk) *Disk {
-	arch := ""
-	switch d.GetArchitecture() {
-	case machinepb.Architecture_ARCHITECTURE_ARM64:
-		arch = "arm64"
-	case machinepb.Architecture_ARCHITECTURE_X86_64:
-		if d.Architecture != nil {
-			arch = "x86_64"
-		}
-	}
+	arch := architectureName(d.Architecture)
 	out := &Disk{
 		ID: d.GetId(), Name: d.GetName(), Labels: d.GetLabels(), Tags: d.GetTags(),
 		SizeBytes: d.GetSize(), Ready: d.GetReady(), Failed: d.GetFailed(),

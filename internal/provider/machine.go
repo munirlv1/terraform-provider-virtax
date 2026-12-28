@@ -188,20 +188,25 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"env": schema.MapAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
+				Validators:  []validator.Map{envVarName{}},
 				PlanModifiers: []planmodifier.Map{
 					requiresReplaceUnlessEmpty{},
 				},
-				Description: "Environment variables for an oci machine.",
+				Description: "Environment variables for an oci machine. Names must be valid environment " +
+					"variable names (start with a letter or _, then letters, digits, _): the cluster " +
+					"stores anything, but nothing else is usable as $NAME inside the machine.",
 			},
 			"env_secret": schema.MapAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
+				Validators:  []validator.Map{envVarName{}},
 				PlanModifiers: []planmodifier.Map{
 					requiresReplaceUnlessEmpty{},
 				},
 				Description: "Environment variables whose value is a secret, as name to STORE/SECRET " +
 					"(from a virtax_secret_store). The name is an attribute key, so the value itself " +
-					"is not sensitive here; the secret's value never enters state.",
+					"is not sensitive here; the secret's value never enters state. Names must be valid " +
+					"environment variable names, as for env.",
 			},
 			"env_from": schema.ListAttribute{
 				Optional:    true,
@@ -228,7 +233,7 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 						"mode": schema.StringAttribute{
 							Optional:    true,
 							Validators:  []validator.String{octalMode{}},
-							Description: "Octal mode such as \"0400\". Defaults to 0644.",
+							Description: "Octal mode such as \"0400\". Omitted is the cluster's 0644 default; a cluster that reports that default back is kept equal to an omitted mode and plans no replacement.",
 						},
 						"user": schema.StringAttribute{
 							Optional:    true,
@@ -313,9 +318,8 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "Worker node the machine is placed on.",
 			},
 			"ip_address": schema.StringAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-				Description:   "Address of the first net device, when assigned.",
+				Computed:    true,
+				Description: "Address of the first net device, when assigned.",
 			},
 		}),
 	}

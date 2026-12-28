@@ -45,7 +45,10 @@ resource "virtax_machine" "preview" {
 
 # The reviewer's address to the preview: an outsider port forwarded to the
 # machine's :80. The address:port in the output is what goes in the PR comment.
+# The name is the one the data source below looks up: without it the cluster
+# assigns a name of its own and the read finds nothing.
 resource "virtax_public_port" "preview" {
+  name        = "${local.prefix}-preview"
   range       = var.port_range
   protocol    = "tcp"
   machine_id  = virtax_machine.preview.id

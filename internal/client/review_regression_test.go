@@ -406,7 +406,7 @@ func TestGetPointPreservesInside(t *testing.T) {
 func TestToMachineUsesOnlyFirstNetDevice(t *testing.T) {
 	firstAddress, secondAddress := "", "10.0.0.2"
 	firstEverything, secondEverything := false, true
-	m := toMachine(&clusterpb.Placed{Shape: &machinepb.Shape{Devices: []*machinepb.Device{
+	m, err := toMachine(&clusterpb.Placed{Shape: &machinepb.Shape{Devices: []*machinepb.Device{
 		{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
 			Name: "net0", Network: "net-first", Address: &firstAddress,
 			Egress: &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: firstEverything}},
@@ -416,6 +416,9 @@ func TestToMachineUsesOnlyFirstNetDevice(t *testing.T) {
 			Egress: &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: secondEverything}},
 		}}},
 	}}})
+	if err != nil {
+		t.Fatalf("toMachine: %v", err)
+	}
 	if m.NetworkID != "net-first" {
 		t.Errorf("NetworkID = %q, want first device's net-first", m.NetworkID)
 	}

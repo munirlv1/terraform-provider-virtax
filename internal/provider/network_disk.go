@@ -35,7 +35,8 @@ func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
 			"id": idAttr(),
 			"range": schema.StringAttribute{
-				Optional: true,
+				Optional:   true,
+				Validators: []validator.String{ipv4CIDR{}},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -185,6 +186,7 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"url": schema.StringAttribute{
 				Optional:      true,
+				Validators:    []validator.String{httpsURL{}},
 				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
 				Description: "Public URL serving a raw disk image, held byte for byte. A value that is not known " +
 					"at plan time plans the replacement too, as for image.",
@@ -196,8 +198,7 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"known at plan time plans the replacement too, as for image.",
 			},
 			"ready": schema.BoolAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+				Computed: true,
 			},
 			"architecture": schema.StringAttribute{
 				Computed:      true,
@@ -215,8 +216,7 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"every worker of its architecture. Defaults to false.",
 			},
 			"lost": schema.BoolAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+				Computed: true,
 				Description: "True when the worker that had the disk's newest writes lost its local store " +
 					"(virtax rules 12). The disk can only be removed while it is lost; every other use " +
 					"is refused by the cluster. When its worker's store serves the disk again it is " +
@@ -229,8 +229,7 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"when the disk is not lost.",
 			},
 			"doubtful": schema.StringAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Computed: true,
 				Description: "Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. " +
 					"From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in " +
 					"and capturing a machine that has it are refused by the cluster.",

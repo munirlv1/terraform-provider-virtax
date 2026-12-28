@@ -45,10 +45,12 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
 			"id": idAttr(),
 			"hostname": schema.StringAttribute{
-				Required: true,
+				Required:   true,
+				Validators: []validator.String{hostname{}},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
+				Description: "DNS name to serve, such as app.example.com or *.preview.example.com. Forces replacement when changed.",
 			},
 			"mode": schema.StringAttribute{
 				Optional: true,
@@ -91,16 +93,15 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Default:  booldefault.StaticBool(false),
 				PlanModifiers: []planmodifier.Bool{
 					keepStateUnlessConfigured{},
-					boolplanmodifier.RequiresReplace(),
 				},
+				Description: "Serve PROXY protocol v1/v2 to the machine on this host's connections, so it " +
+					"sees the client address. Changed in place (Host/ProxyProtocol), without replacement.",
 			},
 			"ready": schema.BoolAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+				Computed: true,
 			},
 			"resolves": schema.BoolAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.Bool{keepStateUnlessConfigured{}},
+				Computed: true,
 			},
 		}),
 	}
@@ -202,7 +203,7 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	// Clearing machine_id detaches the host (to=nil), whatever port says; a
-	// port change re-points it.
+	// port change re-points it, and a proxy_protocol change is set in place.
 	var next *client.Host
 	if emptyString(plan.MachineID) && !emptyString(state.MachineID) {
 		next, err = r.client.DetachHost(ctx, id)
@@ -212,6 +213,12 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	if next != nil {
 		h = next
+	}
+	if err == nil && plan.ProxyProtocol.ValueBool() != state.ProxyProtocol.ValueBool() {
+		next, err = r.client.SetHostProxyProtocol(ctx, id, plan.ProxyProtocol.ValueBool())
+		if next != nil {
+			h = next
+		}
 	}
 	if err != nil {
 		// Metadata was updated, but the route was not confirmed. Keep the last

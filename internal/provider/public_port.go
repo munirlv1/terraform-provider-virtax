@@ -100,7 +100,7 @@ func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"from": schema.ListAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
-				Validators:  []validator.List{nonNullStringElements{}},
+				Validators:  []validator.List{nonNullStringElements{}, eachString{cidrOrIP{}}},
 				Description: "Address blocks allowed to reach the port; empty means everyone.",
 			},
 		}),

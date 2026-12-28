@@ -72,6 +72,14 @@ the point was captured once and later applies only read it back, so the
 baseline stays the build the reviewers last approved while the preview moves
 on.
 
+Re-baselining is a replace chain, though: the point's `machine_id` is
+immutable, so pointing the capture at a new build replaces the point — and
+the baseline disk (`copy_of` the point's frozen boot disk) and the baseline
+fork (`point_id` the point) are replaced with it. The capture that replaces
+runs against the new machine, so the new baseline is the new build, as
+captured at that apply. Rebuild with a new image and re-baseline in the same
+apply only when the new build is itself known-good.
+
 ## Compare against the known-good baseline
 
 ```bash
@@ -92,9 +100,11 @@ fork of the capture: it carries on where the captured build was.
   collide on the network's range. Rename the range (and keep per-PR state)
   for parallel previews.
 - **The capture is a moment, not a live link.** The baseline fork reflects
-  the first apply's build only. When the known-good build itself changes,
-  replace the point resource (a new capture) and let the baseline disk/fork
-  be replaced with it.
+  the first apply's build only, and the point is not re-captured by later
+  applies. When the known-good build itself changes, set the point's
+  `machine_id` to the new machine: `machine_id` is immutable, so that
+  replaces the point, and the baseline disk and fork — `copy_of` and
+  `point_id` of the point — are replaced with it.
 - **A fork's boot disk is a copy-on-write clone of the point's frozen disk.**
   Deleting the point or the copy while the fork still runs can be refused or
   degrade the fork; destroy the fork machine first (this example's destroy
@@ -117,8 +127,10 @@ terraform destroy -var=pr=1234
 ```
 
 Terraform destroys in dependency order: the baseline fork, its copied boot
-disk, the point, the preview machine, the reviewer's port, the preview disk,
-then the network. If an apply or destroy was interrupted, inspect
+disk, the point, the reviewer's port, the preview machine, the preview disk,
+then the network. (The port's `machine_id` is a dependency of the machine,
+so the port goes first — releasing it before the machine it points at.) If
+an apply or destroy was interrupted, inspect
 `terraform state list` and `vx machine list --json` (and the disk, point,
 port and network inventories) before removing anything by hand; remove only
 objects you have positively identified as orphans, fork machines before

@@ -35,6 +35,33 @@ func TestEventReopenBackoffWaitNeverExceedsCap(t *testing.T) {
 	}
 }
 
+// delay == max is the state the escalation settles in (the next delay is
+// min(2*delay, max)): every raw delay+jitter wait is at or past the cap, so
+// the clamp fires and the wait is exactly the cap. The cap-branch of
+// eventReopenBackoff is otherwise never touched: with a delay well below
+// max the jitter spread over the interval stays under it.
+func TestEventReopenBackoffDelayAtCapWaitsExactlyTheCap(t *testing.T) {
+	t.Parallel()
+	const delay, max = 60 * time.Millisecond, 60 * time.Millisecond
+	for i := 0; i < 5; i++ {
+		start := time.Now()
+		next := eventReopenBackoff(context.Background(), delay, max)
+		waited := time.Since(start)
+		// The clamp holds every wait at exactly max: never under it (the
+		// raw wait is delay+jitter >= delay == max) and never past it
+		// (with slop for timer scheduling).
+		if waited < max-2*time.Millisecond {
+			t.Fatalf("wait %v is below the %v cap, want the clamp to hold it at the cap", waited, max)
+		}
+		if waited > max+100*time.Millisecond {
+			t.Fatalf("wait %v exceeds the %v cap (with slop)", waited, max)
+		}
+		if next != max {
+			t.Fatalf("next delay = %v, want the cap %v (a delay at the cap stays there)", next, max)
+		}
+	}
+}
+
 func TestEventReopenBackoffEscalates(t *testing.T) {
 	t.Parallel()
 	const first, max = 10 * time.Millisecond, 160 * time.Millisecond

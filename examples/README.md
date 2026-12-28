@@ -8,7 +8,8 @@ other resources assume those exist; they are not runnable stacks on their own
 and must not be applied together as one directory because some reuse resource
 names. The provider block they assume lives in examples/provider/provider.tf.
 
-The full runnable stacks stay in examples/demo, examples/web-server, and
-examples/point-fork. `examples/host` is a partial example: its host resource is
+The full runnable stacks stay in examples/demo, examples/web-server,
+examples/point-fork, examples/incident-fork, examples/migration-dry-run, and
+examples/pr-preview. `examples/host` is a partial example: its host resource is
 commented out until the required DNS prerequisites and, for TLS mode,
 certificate prerequisites are supplied.

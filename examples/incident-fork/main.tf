@@ -37,7 +37,10 @@ resource "virtax_machine" "app" {
 # The affected machine's exposure: an outsider port forwarded to its :80.
 # Detach it (clear machine_id) to take the machine off the internet while the
 # investigation runs; the port and its outside address stay allocated.
+# The name is the one the data source below looks up: without it the cluster
+# assigns a name of its own and the read finds nothing.
 resource "virtax_public_port" "exposure" {
+  name        = "incident-fork-exposure"
   range       = var.port_range
   protocol    = "tcp"
   machine_id  = virtax_machine.app.id

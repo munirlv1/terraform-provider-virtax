@@ -106,15 +106,87 @@ func TestOneMatch(t *testing.T) {
 	}
 }
 
-// hostPortStub answers the two reads the host and public-port data sources
-// make: GetHost and GetPort. Anything else reaching it is a bug the nil
-// dereference or zero result catches.
+// lookupByName is lookup with only the name path exercised; it returns the
+// error lookup itself produced, which callers wrap in "Read <kind> failed".
+func lookupByName[T any](t *testing.T, list func(context.Context, *client.Matching) ([]T, error),
+	kind string, idOf, nameOf func(T) string) (T, *diag.Diagnostics, error) {
+	t.Helper()
+	var diags diag.Diagnostics
+	got, err := lookup(context.Background(), nil, types.StringNull(), types.StringValue("web"),
+		func(context.Context, string) (T, error) {
+			var zero T
+			return zero, errors.New("get must not be called on a name lookup")
+		},
+		list, kind, idOf, nameOf, &diags)
+	return got, &diags, err
+}
+
+type looseNameItem struct{ id, name string }
+
+// looseNameList is a server whose name filter matches loosely (a prefix):
+// asking for "web" answers "web", "web-2" and "webby".
+func looseNameList(_ context.Context, m *client.Matching) ([]looseNameItem, error) {
+	want := m.Name
+	all := []looseNameItem{{"mch_1", "web"}, {"mch_2", "web-2"}, {"mch_3", "webby"}}
+	var out []looseNameItem
+	for _, it := range all {
+		if strings.HasPrefix(it.name, want) {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// The data-source name lookup re-checks the listed items' names like import
+// does, so a loosely-matching server filter never returns a differently
+// named object and an ambiguous exact name still says "use id".
+func TestLookupExactName(t *testing.T) {
+	idOf := func(v looseNameItem) string { return v.id }
+	nameOf := func(v looseNameItem) string { return v.name }
+
+	got, diags, err := lookupByName(t, looseNameList, "machine", idOf, nameOf)
+	if diags.HasError() || err != nil {
+		t.Fatalf("exact-name lookup failed: %s %v", diags, err)
+	}
+	if got.id != "mch_1" || got.name != "web" {
+		t.Fatalf("got %+v, want the exact web machine", got)
+	}
+
+	_, diags, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
+		return []looseNameItem{{"mch_1", "web"}}, nil
+	}, "machine", idOf, nameOf)
+	if diags.HasError() || err != nil {
+		t.Fatalf("single exact match failed: %s %v", diags, err)
+	}
+
+	_, diags, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
+		return []looseNameItem{{"mch_1", "web"}, {"mch_4", "web"}}, nil
+	}, "machine", idOf, nameOf)
+	if err == nil || !strings.Contains(err.Error(), "use id") {
+		t.Fatalf("error = %v, want the ambiguity error", err)
+	}
+
+	_, diags, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
+		return []looseNameItem{{"mch_2", "web-2"}}, nil
+	}, "machine", idOf, nameOf)
+	if err == nil || !strings.Contains(err.Error(), "no machine matches") {
+		t.Fatalf("error = %v, want the no-exact-match error", err)
+	}
+}
+
+// hostPortStub answers the reads the host and public-port data sources
+// make: GetHost/GetPort by id, ListHosts/ListPorts by name. Anything else
+// reaching it is a bug the nil dereference or zero result catches.
 type hostPortStub struct {
 	client.Client
-	host    *client.Host
-	port    *client.PublicPort
-	hostErr error
-	portErr error
+	host      *client.Host
+	port      *client.PublicPort
+	hosts     []*client.Host
+	ports     []*client.PublicPort
+	listHosts func(*client.Matching) ([]*client.Host, error)
+	listPorts func(*client.Matching) ([]*client.PublicPort, error)
+	hostErr   error
+	portErr   error
 }
 
 func (s *hostPortStub) GetHost(context.Context, string) (*client.Host, error) {
@@ -123,6 +195,20 @@ func (s *hostPortStub) GetHost(context.Context, string) (*client.Host, error) {
 
 func (s *hostPortStub) GetPort(context.Context, string) (*client.PublicPort, error) {
 	return s.port, s.portErr
+}
+
+func (s *hostPortStub) ListHosts(_ context.Context, m *client.Matching) ([]*client.Host, error) {
+	if s.listHosts != nil {
+		return s.listHosts(m)
+	}
+	return s.hosts, nil
+}
+
+func (s *hostPortStub) ListPorts(_ context.Context, m *client.Matching) ([]*client.PublicPort, error) {
+	if s.listPorts != nil {
+		return s.listPorts(m)
+	}
+	return s.ports, nil
 }
 
 func readHostDataSource(t *testing.T, c client.Client, cfg hostDataSourceModel) (hostDataSourceModel, diag.Diagnostics) {
@@ -301,6 +387,105 @@ func TestPublicPortDataSourceLookupError(t *testing.T) {
 	})
 	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "Read public port failed") {
 		t.Fatalf("public port lookup error = %v", diags)
+	}
+}
+
+// A by-name config must go through ListHosts with the configured name, not
+// GetHost with it: the name lookup is a list-and-filter, and only an
+// unambiguous single match resolves.
+func TestHostDataSourceReadsByName(t *testing.T) {
+	var got *client.Matching
+	stub := &hostPortStub{
+		listHosts: func(m *client.Matching) ([]*client.Host, error) {
+			got = m
+			return []*client.Host{{
+				ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com",
+				Mode: "http", MachineID: "mch_0123456789abcdef0123", Port: 8080,
+			}}, nil
+		},
+	}
+	cfg := hostDataSourceModel{LookupName: types.StringValue("app")}
+	_, diags := readHostDataSource(t, stub, cfg)
+	if diags.HasError() {
+		t.Fatalf("host data source read by name: %s", diags)
+	}
+	if got == nil {
+		t.Fatal("by-name read never called ListHosts")
+	}
+	if got.Name != "app" {
+		t.Fatalf("ListHosts matching = %+v, want name app", got)
+	}
+}
+
+func TestHostDataSourceByNameAmbiguousOrMissingFails(t *testing.T) {
+	two := []*client.Host{
+		{ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "a.example.com"},
+		{ID: "hst_0000000000000000000123", Name: "app", Hostname: "b.example.com"},
+	}
+	t.Run("duplicate", func(t *testing.T) {
+		stub := &hostPortStub{hosts: two}
+		_, diags := readHostDataSource(t, stub, hostDataSourceModel{
+			LookupName: types.StringValue("app"),
+		})
+		if !diags.HasError() || !strings.Contains(diags.Errors()[0].Detail(), "use id") {
+			t.Fatalf("duplicate-name read = %v, want the ask-for-id error", diags)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		stub := &hostPortStub{hosts: nil}
+		_, diags := readHostDataSource(t, stub, hostDataSourceModel{
+			LookupName: types.StringValue("app"),
+		})
+		if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "Read host failed") ||
+			!strings.Contains(diags.Errors()[0].Detail(), `no host matches name "app"`) {
+			t.Fatalf("missing-name read = %v, want the no-match error", diags)
+		}
+	})
+}
+
+// The port data source's by-name read: ListPorts with the configured name,
+// and the single match read back into state.
+func TestPublicPortDataSourceReadsByName(t *testing.T) {
+	var got *client.Matching
+	stub := &hostPortStub{
+		listPorts: func(m *client.Matching) ([]*client.PublicPort, error) {
+			got = m
+			return []*client.PublicPort{{
+				ID: "prt_0123456789abcdef0123", Name: "web", Range: "ports",
+				Address: "203.0.113.7", Port: 8080, Protocol: "tcp",
+				Target: &client.PortTarget{MachineID: "mch_0123456789abcdef0123", Net: "net0", Port: 80},
+			}}, nil
+		},
+	}
+	gotPort, diags := readPublicPortDataSource(t, stub, publicPortDataSourceModel{
+		LookupName: types.StringValue("web"),
+	})
+	if diags.HasError() {
+		t.Fatalf("public port data source read by name: %s", diags)
+	}
+	if got == nil {
+		t.Fatal("by-name read never called ListPorts")
+	}
+	if got.Name != "web" {
+		t.Fatalf("ListPorts matching = %+v, want name web", got)
+	}
+	if gotPort.ID.ValueString() != "prt_0123456789abcdef0123" ||
+		gotPort.Address.ValueString() != "203.0.113.7" || gotPort.Port.ValueInt64() != 8080 ||
+		gotPort.MachineID.ValueString() != "mch_0123456789abcdef0123" {
+		t.Fatalf("public port read by name = %+v", gotPort)
+	}
+}
+
+func TestPublicPortDataSourceByNameAmbiguousFails(t *testing.T) {
+	stub := &hostPortStub{ports: []*client.PublicPort{
+		{ID: "prt_0123456789abcdef0123", Name: "web", Range: "ports", Port: 8080, Protocol: "tcp"},
+		{ID: "prt_0000000000000000000123", Name: "web", Range: "ports", Port: 9090, Protocol: "tcp"},
+	}}
+	_, diags := readPublicPortDataSource(t, stub, publicPortDataSourceModel{
+		LookupName: types.StringValue("web"),
+	})
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Detail(), "use id") {
+		t.Fatalf("duplicate-name read = %v, want the ask-for-id error", diags)
 	}
 }
 

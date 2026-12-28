@@ -182,12 +182,12 @@ The hackathon included verification work, with the following scope and limits:
   ([`internal/provider/fake_cluster_test.go`](internal/provider/fake_cluster_test.go)):
   the same RPCs over plain gRPC on a loopback port, answering out of
   `map[string]*…` state. Full create/read/update/delete/import lifecycles for
-  network, disk, and machine run against it
+  network, disk, machine, and registry credential run against it
   ([`internal/provider/integration_test.go`](internal/provider/integration_test.go)),
   including reads of objects deleted out of band (the API's `NOT_FOUND`), plus
   provider-level validation, plan-modifier, wait-timeout, and client
   regression tests — no cluster, no API key, no `vx`, `-race` clean. It is a
-  fake, not the real API: it covers 3 of the 9 resources end-to-end and cannot
+  fake, not the real API: it covers 4 of the 9 resources end-to-end and cannot
   catch protocol or live-cluster behavior the fake got wrong.
 - The live acceptance suite,
   [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 26 scenario
@@ -200,7 +200,9 @@ The hackathon included verification work, with the following scope and limits:
   `acc-`-prefixed objects or tracked IDs, and for inventory/`vx`/`jq` failures.
   It does not prove that every pre-existing object was removed. Coverage is
   not uniform: disk/point data sources, host readiness, pin/unpin, and
-  import-by-name are not exercised live by this suite. Disk loss was
+  import-by-name are not exercised live by this suite, and neither are the
+  `virtax_host` and `virtax_public_port` data sources (added in 0.3.12 and
+  smoke-verified live only). Disk loss was
   verified separately on 2026-12-28 against a throwaway virtax 0.1.24
   cluster: a disk whose worker store was removed read back `lost = true`
   with its `lost_worker`, booting from it was refused, it could be removed
@@ -534,6 +536,14 @@ same name, the data source returns an error asking for the `id` instead.
   public port and fork from the point. See its README.
 - `examples/point-fork` — captures a point of a running machine, copies its
   boot disk, and forks a second machine from the point.
+- `examples/incident-fork` — preserves an affected machine as a point, forks
+  an analysis machine from it, and keeps the machine's public port a
+  detachable resource a second configuration can read by name.
+- `examples/migration-dry-run` — captures the app machine before a migration
+  and rehearses the steps on a fork, leaving the app machine untouched.
+- `examples/pr-preview` — a per-PR preview machine behind a public port, with
+  a fork of the last known-good build to compare against; one stack per PR
+  number.
 - `examples/host` — shows the `virtax_host` shape; host readiness needs a
   delegated DNS zone and, for `mode = "tls"`, certificate issuance (kept
   commented out so a local cluster demo doesn't hang in `Host/Ready`).
@@ -576,6 +586,23 @@ Published on the Terraform Registry as
   runs, so importing a running fork cannot recover `point_id` from the API.
   A configured `point_id` on such a machine is its real origin and is adopted
   in place on the next apply.
+- **Omitting an Optional+Computed attribute keeps the old value.** On every
+  resource, an attribute you leave out of the configuration keeps the value
+  the resource already holds — the cluster is not asked to clear it. This is
+  Terraform's plan behavior for Optional+Computed, and it matters where a
+  clear is meaningful: removing `users` from a `virtax_ssh_key` leaves the
+  authorized users in place; clearing `env` on a `virtax_machine` is a
+  replacement whose new request carries no variables, but omitting
+  `secret_files` keeps the mounts. To clear, set the empty value explicitly
+  where the API accepts one (`users = []`, `machine_id = ""` on a host or
+  public port), or remove the resource.
+- **Some replaces are chosen over in-place RPCs.** `env`/`env_secret`/
+  `env_from`/`secret_files`/`network_id` on `virtax_machine`, `mode`/`wakes`/
+  `proxy_protocol`-adjacent fields on `virtax_host` force replacement even
+  where the cluster has an RPC for parts of the change, so the running value
+  stays provable from configuration. `proxy_protocol` itself is the
+  exception: it is switched in place through the cluster's
+  `Host/ProxyProtocol` RPC.
 - **Sensitive values live in state.** Secret-store values are `Sensitive` and
   stored in Terraform state; encrypt state at rest. The provider `api_key` is
   sensitive configuration, not a resource-state attribute. `Sensitive` does
@@ -586,9 +613,10 @@ Published on the Terraform Registry as
   step may still need network access through the `direct {}` fallback); the
   live-cluster scenarios in
   `scripts/acceptance.sh` run against a cluster you provide, manually.
-- **Unit tests are end-to-end for 3 of the 9 resources.** The in-memory fake
+- **Unit tests are end-to-end for 4 of the 9 resources.** The in-memory fake
   of the control API drives full create/read/update/delete/import lifecycles
-  for network, disk, and machine only; the other resources are covered by
+  for network, disk, machine, and registry credential (whose fake server also
+  covers drift and read-of-removed); the other resources are covered by
   mapping, validation, and plan-modifier unit tests rather than end-to-end
   runs, and no fake can catch protocol or live-cluster behavior it got wrong.
 

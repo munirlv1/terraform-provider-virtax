@@ -332,6 +332,59 @@ func TestSecretFilesEmptyUserConvergence(t *testing.T) {
 	}
 }
 
+// An omitted mode is the cluster's 0644 default. A cluster that reports that
+// default back (this one does not today, but the API allows it) must read as
+// equal to an omitted mode, on import and after refresh, instead of planning
+// a replacement on every apply. A real mode difference still replaces.
+func TestSecretFilesOmittedModeConvergence(t *testing.T) {
+	fileType := secretFileObjectType().(types.ObjectType).AttrTypes
+	file := func(mode types.String) types.Object {
+		return types.ObjectValueMust(fileType, map[string]attr.Value{
+			"path": types.StringValue("/run/secrets/k"), "secret": types.StringValue("sto_1/K"),
+			"mode": mode, "user": types.StringNull(),
+		})
+	}
+	files := func(modes ...types.String) types.List {
+		values := make([]attr.Value, 0, len(modes))
+		for _, m := range modes {
+			values = append(values, file(m))
+		}
+		return types.ListValueMust(secretFileObjectType(), values)
+	}
+	nullMode, saidDefault := types.StringNull(), types.StringValue("0644")
+	four := types.StringValue("0400")
+	tests := []struct {
+		name    string
+		state   types.List
+		config  types.List
+		plan    types.List
+		wantRep bool
+	}{
+		{"imported default mode converges", files(saidDefault), files(nullMode), files(nullMode), false},
+		{"reported default converges after refresh", files(nullMode), files(nullMode), files(saidDefault), false},
+		{"the reverse direction converges", files(saidDefault), files(saidDefault), files(nullMode), false},
+		{"unchanged omitted modes stay", files(nullMode), files(nullMode), files(nullMode), false},
+		{"unchanged explicit modes stay", files(four), files(four), files(four), false},
+		{"a real mode change replaces", files(four), files(nullMode), files(nullMode), true},
+		{"a gained mode replaces", files(nullMode), files(four), files(four), true},
+		{"a mode other than the default replaces", files(nullMode), files(four), files(four), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := secretFilesDifferOnlyByEmptyUser(tt.plan, tt.state); got == tt.wantRep {
+				t.Errorf("secretFilesDifferOnlyByEmptyUser = %v, want %v", got, !tt.wantRep)
+			}
+			resp := &planmodifier.ListResponse{PlanValue: tt.plan}
+			requiresReplaceUnlessEmptyOrEmptyUser{}.PlanModifyList(context.Background(), planmodifier.ListRequest{
+				StateValue: tt.state, ConfigValue: tt.config, PlanValue: tt.plan, State: machineObject(false),
+			}, resp)
+			if resp.RequiresReplace != tt.wantRep {
+				t.Fatalf("RequiresReplace = %v, want %v", resp.RequiresReplace, tt.wantRep)
+			}
+		})
+	}
+}
+
 func TestOctalModeCanonical(t *testing.T) {
 	for _, value := range []string{"0400", "0644", "07777", "00", "01"} {
 		resp := &validator.StringResponse{}

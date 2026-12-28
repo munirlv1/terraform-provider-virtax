@@ -21,6 +21,7 @@ import (
 	insidepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/insidepb"
 	machinectlpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/machinepb"
 	networkpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/networkpb"
+	registrypb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/registrypb"
 	machinepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
@@ -37,11 +38,12 @@ import (
 // needs the event stream. Only the RPCs the tested paths call are served;
 // anything else answers Unimplemented.
 type fakeCluster struct {
-	mu       sync.Mutex
-	seq      int
-	networks map[string]*machinepb.Network
-	disks    map[string]*machinepb.Disk
-	machines map[string]*clusterpb.Placed
+	mu         sync.Mutex
+	seq        int
+	networks   map[string]*machinepb.Network
+	disks      map[string]*machinepb.Disk
+	machines   map[string]*clusterpb.Placed
+	registries map[string]*machinepb.RegistryCredential
 }
 
 // newFakeCluster serves a fakeCluster on a loopback port for the length of
@@ -50,9 +52,10 @@ type fakeCluster struct {
 func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 	t.Helper()
 	f := &fakeCluster{
-		networks: map[string]*machinepb.Network{},
-		disks:    map[string]*machinepb.Disk{},
-		machines: map[string]*clusterpb.Placed{},
+		networks:   map[string]*machinepb.Network{},
+		disks:      map[string]*machinepb.Disk{},
+		machines:   map[string]*clusterpb.Placed{},
+		registries: map[string]*machinepb.RegistryCredential{},
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -64,6 +67,7 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 	machinectlpb.RegisterMachineServer(srv, &fakeMachines{f: f})
 	insidepb.RegisterInsideServer(srv, &fakeInside{f: f})
 	clusterctlpb.RegisterClusterServer(srv, &fakeClusterEvents{f: f})
+	registrypb.RegisterRegistryCredentialServer(srv, &fakeRegistries{f: f})
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 
@@ -103,6 +107,15 @@ func (f *fakeCluster) drop(id string) {
 	delete(f.networks, id)
 	delete(f.disks, id)
 	delete(f.machines, id)
+	delete(f.registries, id)
+}
+
+// registry puts a stored registry credential back (nil when absent), the way
+// the other stores' helpers do.
+func (f *fakeCluster) registry(id string) *machinepb.RegistryCredential {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.registries[id]
 }
 
 // seedDisk puts a ready disk in the store directly, for tests that need one
@@ -535,4 +548,81 @@ func (s *fakeClusterEvents) Events(req *clusterctlpb.EventsRequest, srv grpc.Ser
 	}
 	<-srv.Context().Done()
 	return nil
+}
+
+// fakeRegistries is the registrypb.RegistryCredentialServer half: registry
+// credentials in a map, Create/Get/List/Update/Remove served the way the
+// cluster does.
+type fakeRegistries struct {
+	f *fakeCluster
+	registrypb.UnimplementedRegistryCredentialServer
+}
+
+func (s *fakeRegistries) Create(ctx context.Context, req *registrypb.CreateRequest) (*machinepb.RegistryCredential, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.f.seq++
+	c := &machinepb.RegistryCredential{
+		Id:       fmt.Sprintf("rgc_%020x", s.f.seq),
+		Registry: req.GetRegistry(),
+		Username: req.GetUsername(),
+	}
+	if sec := req.GetSecret(); sec != nil {
+		c.Secret = &machinepb.SecretRef{Store: sec.GetStore(), Name: sec.GetName()}
+	}
+	applyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
+	s.f.registries[c.GetId()] = c
+	return c, nil
+}
+
+func (s *fakeRegistries) Get(ctx context.Context, req *registrypb.GetRequest) (*machinepb.RegistryCredential, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	c, ok := s.f.registries[req.GetCredential()]
+	if !ok {
+		return nil, notFound("registry credential")
+	}
+	return c, nil
+}
+
+func (s *fakeRegistries) List(ctx context.Context, req *registrypb.ListRequest) (*registrypb.ListAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	var out []*machinepb.RegistryCredential
+	for _, c := range s.f.registries {
+		if name := req.GetMatching().GetName(); name != "" && name != c.GetName() {
+			continue
+		}
+		out = append(out, c)
+	}
+	return &registrypb.ListAnswer{Credentials: out}, nil
+}
+
+func (s *fakeRegistries) Update(ctx context.Context, req *registrypb.UpdateRequest) (*machinepb.RegistryCredential, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	c, ok := s.f.registries[req.GetCredential()]
+	if !ok {
+		return nil, notFound("registry credential")
+	}
+	// A field the message names is replaced (a present-but-empty wrapper
+	// clears it), one it does not name is kept — the same rule as Described.
+	if req.Username != nil {
+		c.Username = req.GetUsername()
+	}
+	if sec := req.GetSecret(); sec != nil {
+		c.Secret = &machinepb.SecretRef{Store: sec.GetStore(), Name: sec.GetName()}
+	}
+	applyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
+	return c, nil
+}
+
+func (s *fakeRegistries) Remove(ctx context.Context, req *registrypb.RemoveRequest) (*registrypb.RemoveAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if _, ok := s.f.registries[req.GetCredential()]; !ok {
+		return nil, notFound("registry credential")
+	}
+	delete(s.f.registries, req.GetCredential())
+	return &registrypb.RemoveAnswer{Removed: req.GetCredential()}, nil
 }

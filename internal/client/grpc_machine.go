@@ -16,8 +16,14 @@ import (
 	machinepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 )
 
+// phaseName maps the machine phase enum. A value the protos do not define
+// (a newer cluster) is the unknownEnum sentinel, never a guess: a phase the
+// provider cannot name must not read as stopped, or an update would stop or
+// start a machine over it.
 func phaseName(p machinepb.Phase) string {
 	switch p {
+	case machinepb.Phase_PHASE_STOPPED:
+		return "stopped"
 	case machinepb.Phase_PHASE_RUNNING:
 		return "running"
 	case machinepb.Phase_PHASE_PAUSED:
@@ -25,14 +31,55 @@ func phaseName(p machinepb.Phase) string {
 	case machinepb.Phase_PHASE_HIBERNATED:
 		return "hibernated"
 	default:
-		return "stopped"
+		return unknownEnum(int32(p))
 	}
 }
 
-func toMachine(p *clusterpb.Placed) *Machine {
+// kindName maps the boot kind. Unknown to the protos means the sentinel, so
+// a newer cluster's kind never reads as oci.
+func kindName(k machinepb.Kind) string {
+	switch k {
+	case machinepb.Kind_KIND_OCI:
+		return "oci"
+	case machinepb.Kind_KIND_EFI:
+		return "efi"
+	default:
+		return unknownEnum(int32(k))
+	}
+}
+
+// architectureName maps the disk architecture. An unset architecture is "" —
+// a disk made empty or from a URL, or before rules 8 — and stays ""; a value
+// the protos do not define is the sentinel, never a guess of x86_64.
+func architectureName(a *machinepb.Architecture) string {
+	if a == nil {
+		return ""
+	}
+	switch *a {
+	case machinepb.Architecture_ARCHITECTURE_X86_64:
+		return "x86_64"
+	case machinepb.Architecture_ARCHITECTURE_ARM64:
+		return "arm64"
+	default:
+		return unknownEnum(int32(*a))
+	}
+}
+
+// toMachine maps a placed machine. It fails closed: a phase the protos do
+// not define, or an egress policy it cannot fully read (an unknown action,
+// protocol or oneof variant), is an error — not a guess of stopped or allow
+// that a phase move could act on or an update could overwrite. An unknown
+// kind maps to the sentinel: nothing acts on kind without first comparing it
+// to a known value, which refuses.
+func toMachine(p *clusterpb.Placed) (*Machine, error) {
+	phase, wanted := phaseName(p.GetPhase()), phaseName(p.GetWanted())
+	if IsUnknownEnum(phase) || IsUnknownEnum(wanted) {
+		return nil, fmt.Errorf("machine %s: phase %s or wanted %s is not one this provider knows; upgrade the provider to read it",
+			p.GetId(), phase, wanted)
+	}
 	m := &Machine{
 		ID: p.GetId(), Name: p.GetName(), Labels: p.GetLabels(), Tags: p.GetTags(),
-		Phase: phaseName(p.GetPhase()), WantedPhase: phaseName(p.GetWanted()),
+		Phase: phase, WantedPhase: wanted,
 		On: p.GetOn(), FromPoint: p.GetFrom(), Waiting: p.GetWaiting(),
 	}
 	m.Inside = insideFromProto(p.GetInside())
@@ -43,10 +90,7 @@ func toMachine(p *clusterpb.Placed) *Machine {
 			m.MaxCPUs = most.GetCpus()
 			m.MaxMemory = most.GetMemory()
 		}
-		m.Kind = "oci"
-		if shape.GetKind() == machinepb.Kind_KIND_EFI {
-			m.Kind = "efi"
-		}
+		m.Kind = kindName(shape.GetKind())
 		for _, dev := range shape.GetDevices() {
 			if block := dev.GetBlock(); block != nil {
 				if m.BootDiskID == "" || block.GetName() == "boot" {
@@ -60,13 +104,17 @@ func toMachine(p *clusterpb.Placed) *Machine {
 		for _, dev := range shape.GetDevices() {
 			if net := dev.GetNet(); net != nil {
 				m.NetworkID = net.GetNetwork()
-				m.Egress = egressFromProto(net.GetEgress())
+				egress, err := egressFromProto(net.GetEgress(), net.GetName())
+				if err != nil {
+					return nil, err
+				}
+				m.Egress = egress
 				m.NetAddress = net.GetAddress()
 				break
 			}
 		}
 	}
-	return m
+	return m, nil
 }
 
 // insideFromProto reads back what the cluster says the machine runs. A nil
@@ -104,32 +152,51 @@ func insideFromProto(in *machinepb.Inside) *Inside {
 	return out
 }
 
-func egressFromProto(e *machinepb.Egress) *Egress {
+// egressFromProto maps the cluster's egress policy. It is fail-closed at
+// every layer:
+//
+//   - a oneof variant the protos do not define (a newer cluster) is an
+//     error. It is told apart from the server's legacy Egress::Unsaid — both
+//     leave the oneof unset — by the unknown fields a future variant leaves
+//     behind. Unsaid maps to nil, which egressState reads as "nothing out";
+//     a future variant must error instead, or the policy would read as
+//     deny-all that an update could overwrite.
+//   - an unknown action is not allow (the default the old code guessed), and
+//     an unknown protocol is not tcp.
+//   - an unreadable rule skips nothing: the whole policy fails so the rules
+//     list never shows fewer rules than the cluster holds.
+//
+// name is the net device's name, for the error message only.
+func egressFromProto(e *machinepb.Egress, name string) (*Egress, error) {
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 	switch kind := e.GetEgress().(type) {
 	case *machinepb.Egress_Everything:
 		everything := kind.Everything
-		return &Egress{Everything: &everything}
+		return &Egress{Everything: &everything}, nil
 	case *machinepb.Egress_Rules:
 		out := &Egress{Rules: make([]EgressRule, 0, len(kind.Rules.GetRules()))}
-		for _, r := range kind.Rules.GetRules() {
-			rule := EgressRule{
-				Action: "allow",
-				To:     r.GetTo(),
-			}
-			if r.GetAction() == machinepb.Rule_ACTION_DENY {
+		for i, r := range kind.Rules.GetRules() {
+			rule := EgressRule{To: r.GetTo()}
+			switch r.GetAction() {
+			case machinepb.Rule_ACTION_ALLOW:
+				rule.Action = "allow"
+			case machinepb.Rule_ACTION_DENY:
 				rule.Action = "deny"
+			default:
+				return nil, fmt.Errorf("net device %s: egress rule %d has unknown action %d; upgrade the provider to read it", name, i, r.GetAction())
 			}
 			if r.Protocol != nil {
 				switch r.GetProtocol() {
+				case machinepb.Rule_PROTOCOL_TCP:
+					rule.Protocol = "tcp"
 				case machinepb.Rule_PROTOCOL_UDP:
 					rule.Protocol = "udp"
 				case machinepb.Rule_PROTOCOL_ICMP:
 					rule.Protocol = "icmp"
 				default:
-					rule.Protocol = "tcp"
+					return nil, fmt.Errorf("net device %s: egress rule %d has unknown protocol %d; upgrade the provider to read it", name, i, r.GetProtocol())
 				}
 			}
 			for _, pr := range r.GetPorts() {
@@ -142,9 +209,15 @@ func egressFromProto(e *machinepb.Egress) *Egress {
 			}
 			out.Rules = append(out.Rules, rule)
 		}
-		return out
+		return out, nil
+	default:
+		// A future oneof variant carries its wire bytes in unknown fields;
+		// the legacy Unsaid stores nothing at all.
+		if len(e.ProtoReflect().GetUnknown()) > 0 {
+			return nil, fmt.Errorf("net device %s: egress policy is of a kind this provider does not know; upgrade the provider to read it", name)
+		}
+		return nil, nil
 	}
-	return nil
 }
 
 func egressToProto(e *Egress) *machinepb.Egress {
@@ -271,7 +344,7 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		if err != nil {
 			return nil, wrap("create machine", err)
 		}
-		return toMachine(placed), nil
+		return toMachine(placed)
 	}
 	// One timeout covers follower startup, Create and the wait, so a stalled
 	// stream header or Create answer cannot outlive the configured wait.
@@ -292,7 +365,10 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 	if err != nil {
 		return nil, wrap("create machine", err)
 	}
-	m := toMachine(placed)
+	m, err := toMachine(placed)
+	if err != nil {
+		return nil, fmt.Errorf("create machine: %w", err)
+	}
 	asked := clusterpb.Doing_DOING_START
 	// Keep the created machine when the wait fails, so the provider can
 	// still record its ID in state and destroy can clean it up.
@@ -351,9 +427,15 @@ func (c *grpcClient) waitFollowedPhase(ctx, parent context.Context, follower *ma
 	if err != nil {
 		return nil, err
 	}
-	m := toMachine(placed)
+	m, err := toMachine(placed)
+	if err != nil {
+		return nil, err
+	}
 	judge := func(placed *clusterpb.Placed) (*Machine, bool, error) {
-		cur := toMachine(placed)
+		cur, err := toMachine(placed)
+		if err != nil {
+			return nil, false, err
+		}
 		// A reached phase wins over a call-off event that raced its read.
 		if cur.Phase == phase {
 			return cur, true, nil
@@ -598,9 +680,12 @@ func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out cha
 				}
 				return
 			}
-			// A stream that has delivered an event again starts the escalation
-			// over; backoff must not reset on every drop of a flapping
-			// stream, so reopen keeps its place across drops.
+			// A stream that has delivered a fresh event again starts the
+			// escalation over; backoff must not reset on every drop of a
+			// flapping stream, so reopen keeps its place across drops. A
+			// replayed duplicate does not count as delivered: a server that
+			// replays the same position on every reconnect then drops must
+			// not keep the reopen delay from escalating.
 			if delivered {
 				reopen = eventReopenDelay
 				delivered = false
@@ -620,8 +705,14 @@ func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out cha
 			}
 			continue
 		}
-		delivered = true
-		if !fresh(ev) {
+		// Only a fresh event — one the dedup accepted — counts as the
+		// stream having delivered: a replayed duplicate the `fresh` check
+		// rejects must not reset the backoff escalation, or a flapping
+		// server replaying the same position never escalates past the
+		// first delay.
+		freshEv := fresh(ev)
+		delivered = delivered || freshEv
+		if !freshEv {
 			continue
 		}
 		select {
@@ -657,22 +748,22 @@ func machineEventRelevant(ev *clusterctlpb.Event, id string) bool {
 }
 
 func (c *grpcClient) GetMachine(ctx context.Context, id string) (*Machine, error) {
-	return getOne(ctx, "get machine", retried(c.machines.Get), &machinectlpb.GetRequest{Machine: id}, toMachine)
+	return getOneE(ctx, "get machine", retried(c.machines.Get), &machinectlpb.GetRequest{Machine: id}, toMachine)
 }
 
 func (c *grpcClient) ListMachines(ctx context.Context, m *Matching) ([]*Machine, error) {
-	return listAll(ctx, "list machines", retried(c.machines.List), &machinectlpb.ListRequest{Matching: matching(m)},
+	return listAllE(ctx, "list machines", retried(c.machines.List), &machinectlpb.ListRequest{Matching: matching(m)},
 		(*machinectlpb.ListAnswer).GetMachines, toMachine)
 }
 
 func (c *grpcClient) UpdateMachine(ctx context.Context, id string, d Described) (*Machine, error) {
-	return getOne(ctx, "update machine", grpcCall(c.machines.Update),
+	return getOneE(ctx, "update machine", grpcCall(c.machines.Update),
 		&machinectlpb.UpdateRequest{Machine: id, Described: described(d)}, toMachine)
 }
 
 func (c *grpcClient) SetMachineEgress(ctx context.Context, id, netName string, egress *Egress) (*Machine, error) {
 	req := &machinectlpb.EgressRequest{Machine: id, Net: netName, Egress: egressToProto(egress)}
-	return getOne(ctx, "set machine egress", grpcCall(c.machines.Egress), req, toMachine)
+	return getOneE(ctx, "set machine egress", grpcCall(c.machines.Egress), req, toMachine)
 }
 
 func (c *grpcClient) ResizeMachine(ctx context.Context, id string, cpus uint32, memoryBytes uint64) (*Machine, error) {
@@ -683,7 +774,7 @@ func (c *grpcClient) ResizeMachine(ctx context.Context, id string, cpus uint32, 
 	if memoryBytes > 0 {
 		req.Memory = &memoryBytes
 	}
-	return getOne(ctx, "resize machine", grpcCall(c.machines.Resize), req, toMachine)
+	return getOneE(ctx, "resize machine", grpcCall(c.machines.Resize), req, toMachine)
 }
 
 func (c *grpcClient) WaitMachinePhase(ctx context.Context, id, phase string) (*Machine, error) {

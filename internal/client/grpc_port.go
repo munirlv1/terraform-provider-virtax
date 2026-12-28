@@ -11,8 +11,13 @@ import (
 
 func toPort(p *clusterpb.PublicPort) *PublicPort {
 	protocol := "tcp"
-	if p.GetProtocol() == clusterpb.Protocol_PROTOCOL_UDP {
+	switch p.GetProtocol() {
+	case clusterpb.Protocol_PROTOCOL_TCP:
+		protocol = "tcp"
+	case clusterpb.Protocol_PROTOCOL_UDP:
 		protocol = "udp"
+	default:
+		protocol = unknownEnum(int32(p.GetProtocol()))
 	}
 	out := &PublicPort{
 		ID: p.GetId(), Range: p.GetRange(), Address: p.GetAddress(), Port: p.GetPort(),

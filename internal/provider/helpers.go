@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -495,13 +498,30 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 			}
 			pStr, pOK := pVal.(types.String)
 			sStr, sOK := sVal.(types.String)
-			if name != "user" || !pOK || !sOK || !emptyUserValue(pStr) || !emptyUserValue(sStr) {
-				return false
+			switch name {
+			case "user":
+				// user = "" and no user are the cluster's same no-user.
+				if pOK && sOK && emptyUserValue(pStr) && emptyUserValue(sStr) {
+					continue
+				}
+			case "mode":
+				// An omitted mode is the cluster's 0644 default; a cluster
+				// that reports that default back must not read as a change.
+				if pOK && sOK && (pStr.IsNull() || sStr.IsNull()) &&
+					(!pStr.IsNull() && pStr.ValueString() == secretFileDefaultMode ||
+						!sStr.IsNull() && sStr.ValueString() == secretFileDefaultMode) {
+					continue
+				}
 			}
+			return false
 		}
 	}
 	return true
 }
+
+// secretFileDefaultMode is what the cluster uses for a secret file whose mode
+// is omitted, per its API documentation (0644 unless given).
+const secretFileDefaultMode = "0644"
 
 // emptyUserValue reports whether a secret file's user is no user at all:
 // absent, or configured empty. An unknown value is not one.
@@ -840,5 +860,202 @@ func (octalMode) ValidateString(_ context.Context, req validator.StringRequest, 
 	if err != nil || mode > 0o7777 || value != "0"+strconv.FormatUint(mode, 8) {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid file mode",
 			"mode must be a canonical octal file mode with one leading 0, such as 0400 or 0644 (at most 07777).")
+	}
+}
+
+// ipv4CIDR validates an IPv4 CIDR block, the form the API's network range
+// and egress destinations take. The cluster rejects anything else, and an
+// IPv6 range fails much later and less clearly.
+type ipv4CIDR struct{}
+
+func (ipv4CIDR) Description(_ context.Context) string {
+	return "must be an IPv4 CIDR block such as 10.64.0.0/10"
+}
+
+func (ipv4CIDR) MarkdownDescription(ctx context.Context) string { return ipv4CIDR{}.Description(ctx) }
+
+func (ipv4CIDR) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	ip, _, err := net.ParseCIDR(value)
+	if err != nil || ip.To4() == nil {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid CIDR block",
+			fmt.Sprintf("%q is not an IPv4 CIDR block: it must look like 10.64.0.0/10.", value))
+	}
+}
+
+// cidrOrIP validates one "from" entry of a public port: the cluster takes an
+// IPv4 or IPv6 CIDR block, and also a bare IP for a single address.
+type cidrOrIP struct{}
+
+func (cidrOrIP) Description(_ context.Context) string {
+	return "must be an IP address or CIDR block, such as 203.0.113.7 or 203.0.113.0/24"
+}
+
+func (cidrOrIP) MarkdownDescription(ctx context.Context) string { return cidrOrIP{}.Description(ctx) }
+
+func (cidrOrIP) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if strings.Contains(value, "/") {
+		if _, _, err := net.ParseCIDR(value); err != nil {
+			resp.Diagnostics.AddAttributeError(req.Path, "Invalid source",
+				fmt.Sprintf("%q is not an IP address or CIDR block: a block must look like 203.0.113.0/24.", value))
+		}
+		return
+	}
+	if net.ParseIP(value) == nil {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid source",
+			fmt.Sprintf("%q is not an IP address or CIDR block: an address must look like 203.0.113.7.", value))
+	}
+}
+
+// hostname validates a DNS name, allowing one wildcard label (*.example.com)
+// the way the cluster's host help describes. The cluster itself accepts any
+// non-empty string, but a typo only surfaces as a host that never resolves.
+type hostname struct{}
+
+func (hostname) Description(_ context.Context) string {
+	return "must be a DNS name such as app.example.com or *.preview.example.com"
+}
+
+func (hostname) MarkdownDescription(ctx context.Context) string { return hostname{}.Description(ctx) }
+
+func (hostname) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if value == "" || len(value) > 253 {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid hostname", hostname{}.Description(context.Background())+".")
+		return
+	}
+	labels := strings.Split(value, ".")
+	for i, label := range labels {
+		// One leading wildcard, only in the leftmost label (*.example.com).
+		if i == 0 && label == "*" {
+			continue
+		}
+		if i == 0 && strings.HasPrefix(label, "*") {
+			resp.Diagnostics.AddAttributeError(req.Path, "Invalid hostname",
+				fmt.Sprintf("%q is not a DNS name: a wildcard may only be a whole leftmost label, as in *.example.com.", value))
+			return
+		}
+		if label == "" || len(label) > 63 ||
+			!hostLabelRe.MatchString(strings.TrimSuffix(label, ".")) {
+			resp.Diagnostics.AddAttributeError(req.Path, "Invalid hostname",
+				fmt.Sprintf("%q is not a DNS name: every label must be letters, digits or hyphens, not starting or ending with a hyphen.", value))
+			return
+		}
+	}
+}
+
+// hostLabelRe is one DNS label: letters, digits and inner hyphens.
+var hostLabelRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+
+// httpsURL validates a URL with the https scheme, the only one the disk
+// image source really serves: the cluster accepts other schemes but every
+// fetch of one fails later, without a clear reason.
+type httpsURL struct{}
+
+func (httpsURL) Description(_ context.Context) string {
+	return "must be an https:// URL"
+}
+
+func (httpsURL) MarkdownDescription(ctx context.Context) string { return httpsURL{}.Description(ctx) }
+
+func (httpsURL) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid image URL",
+			fmt.Sprintf("%q is not an https:// URL: the raw image source must be fetched over HTTPS, as in https://example.com/boot.qcow2.", value))
+	}
+}
+
+// noPrivateKey rejects key material that looks like a private key. A public
+// key attribute that receives one never works — the cluster refuses it — and
+// the mistake usually means a .pem or id_ed25519 was pointed at instead of
+// the .pub file.
+type noPrivateKey struct{}
+
+func (noPrivateKey) Description(_ context.Context) string {
+	return "must be a public key, not a private key"
+}
+
+func (noPrivateKey) MarkdownDescription(ctx context.Context) string {
+	return noPrivateKey{}.Description(ctx)
+}
+
+func (noPrivateKey) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if strings.Contains(value, "PRIVATE KEY") {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid public key",
+			"the file holds a private key; nothing of it is sent. Point public_key at a .pub file instead, as in id_ed25519.pub.")
+	}
+}
+
+// envVarName validates an environment variable's name: the cluster stores
+// anything, but only a POSIX name ([A-Za-z_][A-Za-z0-9_]*) is usable as
+// $NAME inside the machine.
+type envVarName struct{}
+
+func (envVarName) Description(_ context.Context) string {
+	return "must be a valid environment variable name"
+}
+
+func (envVarName) MarkdownDescription(ctx context.Context) string {
+	return envVarName{}.Description(ctx)
+}
+
+func (envVarName) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key := range req.ConfigValue.Elements() {
+		if !envNameRe.MatchString(key) {
+			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid environment variable name",
+				fmt.Sprintf("%q is not a usable environment variable name: start with a letter or _, then only letters, digits and _.", key))
+		}
+	}
+}
+
+// envNameRe is a POSIX shell variable name.
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// eachString applies a string validator to every element of a string list.
+// Element values Terraform has not resolved yet are skipped, as attribute
+// validators skip an unknown value.
+type eachString struct{ inner validator.String }
+
+func (v eachString) Description(_ context.Context) string {
+	return v.inner.Description(context.Background())
+}
+
+func (v eachString) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (v eachString) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for i, elem := range req.ConfigValue.Elements() {
+		s, ok := elem.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		innerResp := &validator.StringResponse{}
+		v.inner.ValidateString(context.Background(),
+			validator.StringRequest{ConfigValue: s, Path: req.Path.AtListIndex(i)}, innerResp)
+		resp.Diagnostics.Append(innerResp.Diagnostics...)
 	}
 }

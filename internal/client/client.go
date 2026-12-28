@@ -383,6 +383,7 @@ type Client interface {
 	UpdateHost(ctx context.Context, id string, d Described) (*Host, error)
 	PointHost(ctx context.Context, id, machineID string, port uint32) (*Host, error)
 	DetachHost(ctx context.Context, id string) (*Host, error)
+	SetHostProxyProtocol(ctx context.Context, id string, on bool) (*Host, error)
 	RemoveHost(ctx context.Context, id string) error
 
 	CapturePoint(ctx context.Context, machineID string, d Described) (*Point, error)

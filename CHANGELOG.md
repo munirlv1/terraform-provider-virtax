@@ -5,6 +5,90 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.15] - 2026-12-29
+
+Hardening across the client, the provider, and the release plumbing. Live
+acceptance against virtax 0.1.25 (rules 13) ran at the end of the batch;
+the result is author-reported like every live claim in this file. The
+breaking changes below are behavior and validation strictness: existing
+configurations that depended on lenient handling must be adjusted on
+upgrade, per the notes.
+
+### Breaking changes
+
+- **Unknown server enums fail closed.** A cluster newer than the provider
+  that reports an enum value the provider does not know (machine phase,
+  host mode, port protocol, machine kind, disk architecture) no longer
+  mis-translates it into an old value. A machine read whose phase is
+  unrecognized fails the read outright — nothing may act on a machine whose
+  phase the provider cannot vouch for — while kind/mode/protocol/
+  architecture surface as an `unknown(N)` sentinel that Terraform sees as a
+  change. Egress rules with an unknown action or protocol fail the read
+  instead of silently becoming allow/tcp, and a future oneof variant of the
+  egress policy no longer silently reads as deny-all overwritable by an
+  update.
+- **Plan-time validators reject shapes the cluster only failed later, or
+  accepted and never made usable**: `network.range` must be an IPv4 CIDR
+  block; `public_port.from` entries must be IP addresses or CIDR blocks;
+  `host.hostname` must be a DNS name (one wildcard label allowed);
+  `disk.url` must be `https://`; `ssh_key.public_key` must not be private
+  key material; `machine.env`/`env_secret` names must be POSIX variable
+  names (`[A-Za-z_][A-Za-z0-9_]*`); `point.machine_id` must be non-empty.
+  Configurations that applied before and failed at the cluster (or stored
+  values nothing could use) now fail at plan with the fix in the message.
+- **Volatile computed attributes no longer pin state**: host
+  `ready`/`resolves`, disk `ready`/`lost`/`doubtful`, point `doubtful`, and
+  machine `ip_address` refresh on read like any other computed attribute.
+  A plan after this upgrade may show these as changing to unknown and then
+  to the cluster's current value; it is not a replacement or an update to
+  the object.
+- **Every unary RPC carries a deadline** (5 minutes by default,
+  `call_timeout` in the provider block). An RPC that hangs now fails the
+  apply instead of hanging it.
+- **`require_tls` in the provider block** makes a non-`https://` endpoint a
+  hard error. It defaults to `false` (existing behavior); set it on TLS
+  endpoints so a future regression to plaintext cannot ship silently.
+
+### Upgrade notes
+
+- **Upgrade the provider before or with the cluster**, not behind it: after
+  a cluster upgrade adds enum values, this provider fails the affected
+  reads (loudly, with the value it saw) rather than guessing.
+- **Run `terraform plan` before upgrading** and fix what the new validators
+  reject — a bad `range`, `hostname`, `url`, `from`, env name, or a
+  `public_key` pointed at a private key. The error message names the fix;
+  nothing reaches the cluster on a failed plan.
+- **The volatile-attribute unpinning is a one-time plan diff**, not a
+  change to any object. If a configuration reads e.g. `virtax_host.app.ready`
+  into something else, expect one refresh.
+- **Long-running unary calls** (a large disk create, a slow host DNS
+  wait) that previously ran unbounded now fail after 5 minutes; raise
+  `call_timeout` if your cluster legitimately needs longer.
+- **`ca_cert_file` on a plaintext endpoint and an empty `api_key` now
+  warn**; both configurations were silently wrong before.
+
+### Added
+
+- **`require_tls` provider attribute** (see breaking changes).
+- **`call_timeout` provider attribute** for the per-RPC deadline.
+- **End-to-end `virtax_registry_credential` test against the fake
+  cluster**: the fake control API serves `RegistryCredential` (create/get/
+  list/update/remove), and the resource's create, in-place update, drift
+  read, import, and read-of-removed lifecycle run in CI. The batch-1
+  report admitted this resource had no unit test; it now has the same
+  lifecycle coverage as network/disk/machine.
+
+### Changed
+
+- **`virtax_host.proxy_protocol` switches in place** through the cluster's
+  `Host/ProxyProtocol` RPC instead of forcing replacement (and re-waiting
+  for DNS and certificate issuance).
+- **Docs state the omission semantics**: omitting an Optional+Computed
+  attribute keeps the value the resource already holds (README
+  Limitations, `ssh_key.users` page); `machine.env`/`network_id` document
+  why they replace despite the cluster's own RPCs; `proxy_protocol`
+  documents its in-place change.
+
 ## [0.3.14] - 2026-12-28
 
 ### Changed
@@ -13,7 +97,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1.36.12, terraform-plugin-framework 1.19.0 with terraform-plugin-go
   0.31.0, grpc 1.86.0, pinned GitHub Actions bumped, Go toolchain
   go1.26.12 and x/net v0.64.0 so govulncheck is clean and now blocks CI. Full acceptance
-  suite green against virtax 0.1.25 after the bump.
+  suite green against virtax 0.1.25 after the bump — author-reported, as
+  everywhere in this file: no logs or other artifacts are retained, so
+  these claims carry only the author's word.
 
 ## [0.3.13] - 2026-12-28
 
@@ -24,7 +110,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ACCEPTANCE-OK`) against a single-node cluster upgraded in place from
   0.1.24 to 0.1.25 with the official `virtax-install up`, rules raised to
   13 and active, the new 0.1.25 host module built by DKMS and loaded, and
-  the new guest init in place. What 0.1.25 changes at rules 13 — a disk or
+  the new guest init in place. As with every live run in this file, the
+  result is author-reported: no logs or other artifacts are retained.
+  What 0.1.25 changes at rules 13 — a disk or
   point in doubt is put to no new use (`DiskInDoubt` refusals), a capture
   asked of a run that ended unseen fails, placement counts the memory under
   a machine — is cluster behaviour the provider neither removes nor re-uses.
@@ -51,21 +139,24 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `client.ListHosts`; ports already listed. Registry docs pages, per-data-source
   examples, and the README/diagram counts updated to 6 data sources. The
   acceptance suite's data-source lookups still cover machine/network only;
-  the new lookups were smoke-verified live by id and by name.
+  the new lookups were smoke-verified live by id and by name
+  (author-reported, like every live claim in this file).
 - **Real-use examples**: `examples/migration-dry-run`,
   `examples/incident-fork`, and `examples/pr-preview`, each capturing a
   point and rehearsing on a fork copied from its frozen boot disk, with
   cleanup steps. The full acceptance suite passed all 26 scenarios
-  (`ACCEPTANCE-OK`) against virtax 0.1.24 for this release.
+  (`ACCEPTANCE-OK`) against virtax 0.1.24 for this release — author-reported,
+  like every live run in this file.
 
 ## [0.3.11] - 2026-12-28
 
-Docs, CI, and test hardening on top of the live-verified 0.3.10 tree. The
+Docs, CI, and test hardening on top of the author-reported live-verified
+0.3.10 tree. The
 release's own changes are documentation, workflow, and regression tests: no
 provider RPC behavior changed, so the live-verified statements below carry
 over from the tree of 2026-12-28 (virtax 0.1.23 and 0.1.24, all 26 scenarios,
-`ACCEPTANCE-OK`) and were not re-run for this release; the new reopen-backoff
-behavior is covered by unit tests, not by a live cluster.
+`ACCEPTANCE-OK`, author-reported) and were not re-run for this release; the
+new reopen-backoff behavior is covered by unit tests, not by a live cluster.
 
 ### Fixed
 
@@ -117,12 +208,12 @@ behavior is covered by unit tests, not by a live cluster.
 
 These corrections were live-verified on 2026-12-28: the full acceptance
 suite passed all 26 scenarios (`ACCEPTANCE-OK`) against virtax 0.1.23,
-author-reported, with no logs retained, and passed unchanged against
-virtax 0.1.24 the same day (in-place-upgraded cluster, rules 12
-unchanged; no provider change was needed for that release). The specific
-behaviors noted above as not live-verified (live first-boot workload
-behavior and successful duplicate-authorize semantics) remain unverified
-live.
+author-reported (no logs retained, as everywhere in this file), and passed
+unchanged against virtax 0.1.24 the same day (in-place-upgraded cluster,
+rules 12 unchanged; no provider change was needed for that release). The
+specific behaviors noted above as not live-verified (live first-boot
+workload behavior and successful duplicate-authorize semantics) remain
+unverified live.
 
 ### Added
 
@@ -225,8 +316,9 @@ changes were needed for the rules raise itself.
 ## [0.3.9] - 2026-12-27
 
 Author-reported verification against virtax 0.1.22 (in-place cluster upgrade
-from 0.1.21; full acceptance suite green); no logs or other artifacts are
-retained. Virtax 0.1.22 refuses a machine made from a point
+from 0.1.21; full acceptance suite green — author-reported, as every live
+claim in this file is; no logs or other artifacts are retained). Virtax 0.1.22
+refuses a machine made from a point
 over a disk that is not the point's, so the old fork recipe — copy the live
 boot disk — is rejected.
 

@@ -28,7 +28,7 @@ resource "virtax_host" "app" {
 
 ### Required
 
-- `hostname` (String) DNS name to serve. Forces replacement when changed.
+- `hostname` (String) DNS name to serve, such as `app.example.com` or `*.preview.example.com` (one wildcard label). Validated as a DNS name at plan time. Forces replacement when changed.
 
 ### Optional
 
@@ -36,7 +36,7 @@ resource "virtax_host" "app" {
 - `port` (Number) Port on the machine, 1–65535 (validated at plan time). Defaults to `80`.
 - `mode` (String) `http`, `tls`, or `pass`. Defaults to `http`. Forces replacement when changed.
 - `wakes` (Boolean) Wake the machine when a connection arrives. Defaults to `false`. Forces replacement when changed.
-- `proxy_protocol` (Boolean) Send the PROXY protocol header to the machine. Defaults to `false`. Forces replacement when changed.
+- `proxy_protocol` (Boolean) Send the PROXY protocol header to the machine, so it sees the client address. Defaults to `false`. Changed in place through the cluster's `Host/ProxyProtocol` RPC, without replacement.
 - `name` (String) Name of the host record. The cluster assigns one when omitted.
 - `labels` (Map of String) Labels as key/value pairs.
 - `tags` (List of String) Tags.
@@ -44,8 +44,8 @@ resource "virtax_host" "app" {
 ### Read-Only
 
 - `id` (String) Host ID, e.g. `hst_…`.
-- `ready` (Boolean) Whether the host is ready (name resolves and, for `mode = "tls"`, certificate issued).
-- `resolves` (Boolean) Whether the hostname currently resolves to the cluster.
+- `ready` (Boolean) Whether the host is ready (name resolves and, for `mode = "tls"`, certificate issued). Refreshed on every read: it reflects the cluster now, not the state when the host was created.
+- `resolves` (Boolean) Whether the hostname currently resolves to the cluster. Refreshed on every read, like `ready`.
 
 ## Import
 

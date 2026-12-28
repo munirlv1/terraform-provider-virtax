@@ -17,10 +17,7 @@ func toPoint(p *machinepb.Point) *Point {
 		Inside:   insideFromProto(p.GetInside()),
 	}
 	if shape := p.GetShape(); shape != nil {
-		out.Kind = "oci"
-		if shape.GetKind() == machinepb.Kind_KIND_EFI {
-			out.Kind = "efi"
-		}
+		out.Kind = kindName(shape.GetKind())
 		out.CPUs, out.MemoryBytes = shape.GetCpus(), shape.GetMemory()
 	}
 	if pin := p.GetPinned(); pin != nil {

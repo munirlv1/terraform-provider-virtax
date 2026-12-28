@@ -49,11 +49,17 @@ type Config struct {
 	APIKey      string
 	CACertFile  string // optional CA bundle for a cluster-private CA
 	WaitTimeout time.Duration
+	// CallTimeout bounds a single unary RPC when its context carries no
+	// deadline of its own, so a server that accepts a Get or Create and
+	// never answers cannot hold Terraform forever. Wait paths already run
+	// under WaitTimeout; 0 means the default.
+	CallTimeout time.Duration
 }
 
 type grpcClient struct {
 	plaintext    bool // the endpoint is not https://, so calls are not encrypted
 	waitTimeout  time.Duration
+	callTimeout  time.Duration
 	pollInterval time.Duration
 	networks     networkpb.NetworkClient
 	disks        diskpb.DiskClient
@@ -66,6 +72,43 @@ type grpcClient struct {
 	registries   registrypb.RegistryCredentialClient
 	gateways     gatewaypb.GatewayClient
 	insides      insidepb.InsideClient
+}
+
+// defaultCallTimeout bounds one unary RPC. It must sit above every
+// legitimate unary call: a create that waits for readiness on the same
+// context, a capture, a remove of a large disk — while still catching a
+// server that accepted the call and never answers. The wait paths bound
+// themselves with waitTimeout and are unaffected.
+const defaultCallTimeout = 5 * time.Minute
+
+// callDeadline returns the deadline one unary call should carry: the
+// context's own when it has one (wait paths and tests set theirs), the
+// configured call timeout otherwise.
+func (c *grpcClient) callDeadline(ctx context.Context) (time.Time, bool) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return deadline, true
+	}
+	wait := c.callTimeout
+	if wait <= 0 {
+		wait = defaultCallTimeout
+	}
+	return time.Now().Add(wait), true
+}
+
+// unaryDeadline is the client interceptor that gives every unary RPC a
+// deadline when its context carries none, so a stalled Get, Create, Update
+// or Delete cannot outlive it. Streams (the event follower) are not bounded
+// here: the wait paths own their lifetimes.
+func (c *grpcClient) unaryDeadline() grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			deadline, _ := c.callDeadline(ctx)
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+		return invoker(ctx, method, req, reply, cc, callOpts...)
+	}
 }
 
 // Dial opens a client for cfg. It returns an error when the endpoint is
@@ -81,11 +124,18 @@ func dial(cfg Config, caPEM []byte) (Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c := &grpcClient{
+		plaintext:    !strings.HasPrefix(strings.TrimSpace(cfg.Endpoint), "https://"),
+		waitTimeout:  cfg.WaitTimeout,
+		callTimeout:  cfg.CallTimeout,
+		pollInterval: 5 * time.Second,
+	}
 	// Keep one connection alive for the whole Terraform run: a ping now and
 	// then, and a dropped connection re-opened on its own, so a long apply
 	// through an ingress does not stall on an idle stream timing out.
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
+		grpc.WithUnaryInterceptor(c.unaryDeadline()),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                30 * time.Second,
 			Timeout:             10 * time.Second,
@@ -112,22 +162,19 @@ func dial(cfg Config, caPEM []byte) (Client, error) {
 	if wait <= 0 {
 		wait = 10 * time.Minute
 	}
-	return &grpcClient{
-		plaintext:    !strings.HasPrefix(strings.TrimSpace(cfg.Endpoint), "https://"),
-		waitTimeout:  wait,
-		pollInterval: 5 * time.Second,
-		networks:     networkpb.NewNetworkClient(conn),
-		disks:        diskpb.NewDiskClient(conn),
-		machines:     machinectlpb.NewMachineClient(conn),
-		hosts:        hostpb.NewHostClient(conn),
-		points:       pointpb.NewPointClient(conn),
-		ports:        portpb.NewPortClient(conn),
-		cluster:      clusterctlpb.NewClusterClient(conn),
-		secrets:      secretpb.NewSecretClient(conn),
-		registries:   registrypb.NewRegistryCredentialClient(conn),
-		gateways:     gatewaypb.NewGatewayClient(conn),
-		insides:      insidepb.NewInsideClient(conn),
-	}, nil
+	c.waitTimeout = wait
+	c.networks = networkpb.NewNetworkClient(conn)
+	c.disks = diskpb.NewDiskClient(conn)
+	c.machines = machinectlpb.NewMachineClient(conn)
+	c.hosts = hostpb.NewHostClient(conn)
+	c.points = pointpb.NewPointClient(conn)
+	c.ports = portpb.NewPortClient(conn)
+	c.cluster = clusterctlpb.NewClusterClient(conn)
+	c.secrets = secretpb.NewSecretClient(conn)
+	c.registries = registrypb.NewRegistryCredentialClient(conn)
+	c.gateways = gatewaypb.NewGatewayClient(conn)
+	c.insides = insidepb.NewInsideClient(conn)
+	return c, nil
 }
 
 func dialTarget(cfg Config) (string, credentials.TransportCredentials, error) {
@@ -210,6 +257,17 @@ func transient(err error) bool {
 // endpoint, as inside the cluster network).
 func (c *grpcClient) Plaintext() bool { return c.plaintext }
 
+// unknownEnum is the sentinel an enum translation returns for a wire value
+// the vendored protos do not define — a cluster newer than this provider. It
+// is never equal to an old value, so nothing downstream can mistake it for
+// stopped, http, tcp, oci, x86_64, allow or a sibling: the provider shows it
+// as drift instead of acting on a guessed meaning.
+func unknownEnum(v int32) string { return fmt.Sprintf("unknown(%d)", v) }
+
+// IsUnknownEnum reports whether s is that sentinel. Callers must not infer a
+// phase move or any other action from a value it matches.
+func IsUnknownEnum(s string) bool { return strings.HasPrefix(s, "unknown(") }
+
 // grpcCall adapts a generated client method (its variadic options dropped) to
 // the plain (ctx, req) call getOne and listAll take.
 func grpcCall[Req any, Res any](f func(context.Context, Req, ...grpc.CallOption) (Res, error)) func(context.Context, Req) (Res, error) {
@@ -233,6 +291,42 @@ func getOne[Req any, Res any, R any](ctx context.Context, verb string, rpc func(
 		return zero, wrap(verb, err)
 	}
 	return to(res), nil
+}
+
+// getOneE is getOne for a mapping that can fail — a fail-closed translation
+// of an object this build cannot fully read (an unknown egress variant, say).
+func getOneE[Req any, Res any, R any](ctx context.Context, verb string, rpc func(context.Context, Req) (Res, error),
+	req Req, to func(Res) (R, error)) (R, error) {
+	var zero R
+	res, err := rpc(ctx, req)
+	if err != nil {
+		return zero, wrap(verb, err)
+	}
+	out, err := to(res)
+	if err != nil {
+		return zero, fmt.Errorf("%s: %w", verb, err)
+	}
+	return out, nil
+}
+
+// listAllE is listAll for a mapping that can fail; one unreadable item fails
+// the whole list, so a shorter answer never stands in for the cluster's.
+func listAllE[Req any, Res any, Item any, R any](ctx context.Context, verb string,
+	rpc func(context.Context, Req) (Res, error), req Req,
+	items func(Res) []Item, to func(Item) (R, error)) ([]R, error) {
+	answer, err := rpc(ctx, req)
+	if err != nil {
+		return nil, wrap(verb, err)
+	}
+	var out []R
+	for _, it := range items(answer) {
+		r, err := to(it)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", verb, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // listAll runs one list RPC and maps every item of one field of its answer.

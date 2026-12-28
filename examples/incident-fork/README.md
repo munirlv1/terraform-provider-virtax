@@ -130,8 +130,10 @@ terraform destroy
 ```
 
 Terraform destroys in dependency order: the analysis fork, its copied boot
-disk, the point, the app machine, its exposure port, its disk, then the
-network. If an apply or destroy was interrupted, inspect
+disk, the point, the exposure port, the app machine, its disk, then the
+network. (The port's `machine_id` is a dependency of the machine, so the
+port goes first — releasing it before the machine it points at.) If an
+apply or destroy was interrupted, inspect
 `terraform state list` and `vx machine list --json` (and the disk, point,
 port and network inventories) before removing anything by hand; remove only
 objects you have positively identified as orphans, fork machines before

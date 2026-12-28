@@ -8,13 +8,19 @@ import (
 	hostpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/hostpb"
 )
 
+// toHost maps a host. The mode sentinel keeps a newer cluster's mode from
+// reading as http.
 func toHost(h *clusterpb.Host) *Host {
 	mode := "http"
 	switch h.GetMode() {
+	case clusterpb.Mode_MODE_HTTP:
+		mode = "http"
 	case clusterpb.Mode_MODE_TLS:
 		mode = "tls"
 	case clusterpb.Mode_MODE_PASS:
 		mode = "pass"
+	default:
+		mode = unknownEnum(int32(h.GetMode()))
 	}
 	out := &Host{
 		ID: h.GetId(), Hostname: h.GetHostname(), Name: h.GetName(),
@@ -90,6 +96,12 @@ func (c *grpcClient) PointHost(ctx context.Context, id, machineID string, port u
 // DetachHost stops serving connections for the host: Point with no target.
 func (c *grpcClient) DetachHost(ctx context.Context, id string) (*Host, error) {
 	return getOne(ctx, "detach host", grpcCall(c.hosts.Point), &hostpb.PointRequest{Host: id}, toHost)
+}
+
+// SetHostProxyProtocol turns PROXY protocol on or off for the host, in place.
+func (c *grpcClient) SetHostProxyProtocol(ctx context.Context, id string, on bool) (*Host, error) {
+	return getOne(ctx, "set host proxy_protocol", grpcCall(c.hosts.ProxyProtocol),
+		&hostpb.ProxyProtocolRequest{Host: id, On: on}, toHost)
 }
 
 func (c *grpcClient) RemoveHost(ctx context.Context, id string) error {

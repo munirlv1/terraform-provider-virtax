@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
@@ -38,7 +39,8 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
 			"id": idAttr(),
 			"machine_id": schema.StringAttribute{
-				Required: true,
+				Required:   true,
+				Validators: []validator.String{nonEmptyString{hint: "ID of the machine to capture"}},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -46,8 +48,7 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"ready": schema.BoolAttribute{Computed: true},
 			"doubtful": schema.StringAttribute{
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				Computed: true,
 				Description: "Why what the point holds cannot be vouched for (virtax rules 5), null while it can. " +
 					"From rules 13 a doubtful point is put to no new use: forking a machine from it is refused " +
 					"by the cluster.",

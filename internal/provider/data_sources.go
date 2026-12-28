@@ -48,9 +48,13 @@ func oneMatch[T any](items []T, kind, query string, idOf func(T) string, nameOf 
 }
 
 // lookup resolves a data source's id-or-name config to exactly one object:
-// Get by id, or list by name and take the single match. A missing or doubled
-// id/name is reported as "Invalid <kind> lookup"; only the API failure is
-// returned, for the caller to report as "Read <kind> failed".
+// Get by id, or list by name and take the single exact-name match. The list
+// filter's answer is re-checked here like importByNameOrID does, so a server
+// whose name filter matched more loosely (a prefix or substring) never
+// returns a differently-named object: a missing name is "no match", a
+// doubled one is ambiguous. A missing or doubled id/name is reported as
+// "Invalid <kind> lookup"; only the API failure is returned, for the caller
+// to report as "Read <kind> failed".
 func lookup[T any](ctx context.Context, c client.Client, id, name types.String,
 	get func(context.Context, string) (T, error),
 	list func(context.Context, *client.Matching) ([]T, error),
@@ -68,7 +72,13 @@ func lookup[T any](ctx context.Context, c client.Client, id, name types.String,
 	if err != nil {
 		return zero, err
 	}
-	return oneMatch(items, kind, fmt.Sprintf("name %q", name.ValueString()), idOf, nameOf)
+	matches := make([]T, 0, len(items))
+	for _, it := range items {
+		if nameOf(it) == name.ValueString() {
+			matches = append(matches, it)
+		}
+	}
+	return oneMatch(matches, kind, fmt.Sprintf("name %q", name.ValueString()), idOf, nameOf)
 }
 
 type machineDataSource struct{ baseDataSource }

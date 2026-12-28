@@ -211,11 +211,7 @@ func (e MachineEnvironment) toProto() *machinepb.Environment {
 }
 
 func (c *grpcClient) SetMachineEnvironment(ctx context.Context, id string, env MachineEnvironment) (*Machine, error) {
-	placed, err := c.insides.Environment(ctx, &insidepb.EnvironmentRequest{
+	return getOneE(ctx, "set machine environment", grpcCall(c.insides.Environment), &insidepb.EnvironmentRequest{
 		Machine: id, Environment: env.toProto(),
-	})
-	if err != nil {
-		return nil, wrap("set machine environment", err)
-	}
-	return toMachine(placed), nil
+	}, toMachine)
 }

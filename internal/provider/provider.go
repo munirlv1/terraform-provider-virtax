@@ -23,6 +23,7 @@ type providerModel struct {
 	Endpoint           types.String `tfsdk:"endpoint"`
 	APIKey             types.String `tfsdk:"api_key"`
 	CACertFile         types.String `tfsdk:"ca_cert_file"`
+	RequireTLS         types.Bool   `tfsdk:"require_tls"`
 	WaitTimeoutSeconds types.Int64  `tfsdk:"wait_timeout_seconds"`
 }
 
@@ -57,7 +58,14 @@ func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 			"ca_cert_file": providerschema.StringAttribute{
 				Optional: true,
 				Description: "PEM CA bundle to verify an https endpoint whose certificate comes from the " +
-					"cluster's own CA (.virtax-state/ca.pem beside cluster.toml).",
+					"cluster's own CA (.virtax-state/ca.pem beside cluster.toml). Ignored on a " +
+					"non-https endpoint; the provider warns when that is the case.",
+			},
+			"require_tls": providerschema.BoolAttribute{
+				Optional: true,
+				Description: "Refuse to run against a non-https endpoint. Set true in production so a " +
+					"plaintext endpoint inside the cluster network fails configuration instead of " +
+					"sending the API key unencrypted. Defaults to false.",
 			},
 			"wait_timeout_seconds": providerschema.Int64Attribute{
 				Optional: true,
@@ -82,6 +90,15 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	if apiKey == "" {
 		apiKey = os.Getenv("VIRTAX_API_KEY")
 	}
+	if apiKey == "" {
+		// The cluster may accept an anonymous caller, but more often an empty
+		// key means a variable that did not reach Terraform, and the run then
+		// fails per-call with an auth error — or worse, succeeds against the
+		// wrong cluster. A warning says so before that.
+		resp.Diagnostics.AddWarning("no virtax API key",
+			"api_key and VIRTAX_API_KEY are both empty, so calls are sent unauthenticated. "+
+				"Set the API key (vx key create) unless the cluster accepts anonymous callers.")
+	}
 	if endpoint == "" {
 		resp.Diagnostics.AddError(
 			"No virtax endpoint",
@@ -105,9 +122,24 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		return
 	}
 	if c.Plaintext() {
+		if !cfg.RequireTLS.IsNull() && cfg.RequireTLS.ValueBool() {
+			resp.Diagnostics.AddError(
+				"virtax endpoint is not encrypted",
+				fmt.Sprintf("require_tls is true and endpoint %q is not https://, so the API key and every "+
+					"call would travel unencrypted. Use https://host (through an ingress node) or set "+
+					"require_tls = false to accept a plaintext endpoint inside the cluster network.", endpoint))
+			return
+		}
 		resp.Diagnostics.AddWarning("virtax endpoint is not encrypted",
 			fmt.Sprintf("Endpoint %q is not https://, so the API key and every call travel unencrypted. "+
 				"That is the norm inside the cluster network; outside it, use https://host through an ingress node.", endpoint))
+	}
+	if !cfg.CACertFile.IsNull() && cfg.CACertFile.ValueString() != "" && c.Plaintext() {
+		// ca_cert_file only feeds the TLS verification of an https endpoint;
+		// on plaintext it would silently do nothing.
+		resp.Diagnostics.AddWarning("ca_cert_file is ignored on a plaintext endpoint",
+			fmt.Sprintf("ca_cert_file verifies the certificate of an https:// endpoint, but endpoint %q is "+
+				"plaintext, so the bundle is never used. Drop ca_cert_file or switch to an https endpoint.", endpoint))
 	}
 	resp.ResourceData = c
 	resp.DataSourceData = c

@@ -348,6 +348,7 @@ func (r *registryCredentialResource) Schema(_ context.Context, _ resource.Schema
 			"id": idAttr(),
 			"registry": schema.StringAttribute{
 				Required:      true,
+				Validators:    []validator.String{nonEmptyString{hint: "the registry images are pulled from, e.g. ghcr.io"}},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Description:   "Registry as its images' names begin, e.g. ghcr.io or docker.io.",
 			},
@@ -358,10 +359,12 @@ func (r *registryCredentialResource) Schema(_ context.Context, _ resource.Schema
 			},
 			"secret_store": schema.StringAttribute{
 				Required:    true,
+				Validators:  []validator.String{nonEmptyString{hint: "ID of the virtax_secret_store that holds the password secret"}},
 				Description: "ID of the virtax_secret_store that holds the password secret.",
 			},
 			"secret_name": schema.StringAttribute{
 				Required:    true,
+				Validators:  []validator.String{nonEmptyString{hint: "name of the password secret in that store"}},
 				Description: "Name of the secret in that store that holds the password.",
 			},
 		}),
@@ -502,7 +505,7 @@ func (r *sshKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"public_key": schema.StringAttribute{
 				Required:      true,
 				PlanModifiers: []planmodifier.String{publicKeyText{}, stringplanmodifier.RequiresReplace()},
-				Validators:    []validator.String{nonEmptyString{hint: "a public key is required"}},
+				Validators:    []validator.String{nonEmptyString{hint: "a public key is required"}, noPrivateKey{}},
 				Description:   "The public key, as in id_ed25519.pub (\"ssh-ed25519 AAAA… comment\").",
 			},
 			"users": schema.ListAttribute{

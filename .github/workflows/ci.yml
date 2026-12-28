@@ -62,6 +62,31 @@ jobs:
       - name: Build the provider binary
         run: go build -o terraform-provider-virtax .
 
+      - name: Check gen-proto drift
+        env:
+          # A protoc from a release zip keeps the well-known types in
+          # include/ beside the binary; gen-proto.sh finds them there.
+          PROTOC_INCLUDE: ${{ github.workspace }}/.proto-toolchain/include
+        run: |
+          # Pin the exact compiler and plugin versions the generated code
+          # came from, so a drift check fails on a real proto or mapping
+          # change, not on a toolchain bump. Re-pin here when regenerating.
+          mkdir -p .proto-toolchain
+          curl -fsSL -o .proto-toolchain/protoc.zip \
+            https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-linux-x86_64.zip
+          unzip -q .proto-toolchain/protoc.zip -d .proto-toolchain
+          rm .proto-toolchain/protoc.zip
+          export PATH="$PWD/.proto-toolchain/bin:$PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          sh scripts/gen-proto.sh
+          if [ -n "$(git status --porcelain internal/gen)" ]; then
+            echo "internal/gen is out of date with proto/: run scripts/gen-proto.sh and commit"; 
+            git status --short internal/gen
+            git diff --stat internal/gen
+            exit 1
+          fi
+
       - name: Check example configurations
         env:
           TF_CLI_CONFIG_FILE: ${{ github.workspace }}/dev.tfrc
@@ -77,7 +102,9 @@ jobs:
           # demo, point-fork and web-server are self-contained stacks. host has
           # its only host resource commented out, and provider contains only
           # provider configuration; their checks cover active configuration only.
-          for example in demo point-fork web-server host provider; do
+          # incident-fork, migration-dry-run and pr-preview are self-contained
+          # stacks too: their applies need a cluster, but validate needs none.
+          for example in demo point-fork web-server incident-fork migration-dry-run pr-preview host provider; do
             mkdir "$tmp/$example"
             cp examples/"$example"/*.tf "$tmp/$example/"
             terraform -chdir="$tmp/$example" fmt -check -diff
