@@ -171,7 +171,7 @@ unambiguous, by name), and drift refresh. Registry packaging lives in
 The hackathon included verification work, with the following scope and limits:
 
 - CI runs on pushes to `main` and pull requests: formatting, build, vet, unit
-  tests, lint, govulncheck (non-blocking), the provider binary build, and
+  tests, lint, govulncheck, the provider binary build, and
   fmt/init/validate checks for self-contained examples
   ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Those example
   checks are not guaranteed to be offline: they run with `dev_overrides` for
@@ -581,7 +581,7 @@ Published on the Terraform Registry as
   sensitive configuration, not a resource-state attribute. `Sensitive` does
   not sanitize arbitrary server errors or debug logs.
 - **Live scenarios are manual.** CI runs formatting, build, vet, unit tests,
-  lint, govulncheck (non-blocking), the provider binary build, and example
+  lint, govulncheck, the provider binary build, and example
   fmt/init/validate checks on pushes to `main` and pull requests (the init
   step may still need network access through the `direct {}` fallback); the
   live-cluster scenarios in

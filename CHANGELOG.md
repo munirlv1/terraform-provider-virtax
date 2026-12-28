@@ -5,6 +5,16 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.14] - 2026-12-28
+
+### Changed
+
+- **Dependencies updated** (all nine Dependabot proposals): protobuf
+  1.36.12, terraform-plugin-framework 1.19.0 with terraform-plugin-go
+  0.31.0, grpc 1.86.0, pinned GitHub Actions bumped, Go toolchain
+  go1.26.12 and x/net v0.64.0 so govulncheck is clean and now blocks CI. Full acceptance
+  suite green against virtax 0.1.25 after the bump.
+
 ## [0.3.13] - 2026-12-28
 
 ### Fixed
