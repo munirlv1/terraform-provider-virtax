@@ -198,8 +198,12 @@ The hackathon included verification work, with the following scope and limits:
   check prints cluster-wide inventory totals and fails for leftover
   `acc-`-prefixed objects or tracked IDs, and for inventory/`vx`/`jq` failures.
   It does not prove that every pre-existing object was removed. Coverage is
-  not uniform: disk/point data sources, host readiness, pin/unpin, disk loss,
-  and import-by-name are not exercised live by this suite.
+  not uniform: disk/point data sources, host readiness, pin/unpin, and
+  import-by-name are not exercised live by this suite. Disk loss was
+  verified separately on 2026-12-28 against a throwaway virtax 0.1.24
+  cluster: a disk whose worker store was removed read back `lost = true`
+  with its `lost_worker`, booting from it was refused, it could be removed
+  while lost, and restoring the store found it again with its data intact.
 - Earlier releases were author-reported green against single-node virtax
   0.1.21–0.1.23 clusters during development; the tree of 2026-12-28 was
   author-reported green on the full live acceptance suite against virtax
