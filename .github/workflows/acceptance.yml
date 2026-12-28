@@ -30,23 +30,24 @@ jobs:
 
       - name: Install vx
         env:
-          # Pin both the installer script and the vx version so the live suite
-          # cannot drift under a changed upstream. The script sha256 was taken
-          # from two independent fetches on 2026-12-28; the release sha256 is
-          # the vx-linux-x86_64.tar.gz entry of the 0.1.24 SHA256SUMS. Upgrading
-          # is a deliberate change: bump the version, re-verify both sums, and
-          # record the new date.
+          # Pin both the archive and the vx version so the live suite cannot
+          # drift under a changed upstream. The archive sha256 is the
+          # vx-linux-x86_64.tar.gz entry of the 0.1.24 SHA256SUMS, taken from
+          # two independent fetches on 2026-12-28. Upgrading is a deliberate
+          # change: bump the version, re-verify the sum, and record the new
+          # date.
           VIRTAX_VERSION: 0.1.24
         run: |
           # vx is the virtax CLI scripts/acceptance.sh uses to verify state.
-          # Installers land in ~/.local/bin, so put that on PATH for later steps.
-          echo "892d879961f2c2910de6c0664d1cf5ce92047d161ef570f350a6ada7f10eb7b0  install-vx.sh" > vx-install.sha256
-          curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh -o install-vx.sh
-          sha256sum -c vx-install.sha256
+          # The tarball is checksummed here, and vx is taken from that
+          # verified tarball — not from the installer's download — so the
+          # binary on PATH is provably the one the checksum attests.
           echo "05fdf7aad30fafabc3bdc99225cc499ef70ccabeae3902bc1d45b9889ad51610  vx-linux-x86_64.tar.gz" > vx-release.sha256
           curl -fsSL "https://storage.googleapis.com/virtax-releases/releases/0.1.24/vx-linux-x86_64.tar.gz" -o vx-linux-x86_64.tar.gz
           sha256sum -c vx-release.sha256
-          sh install-vx.sh
+          mkdir -p "$HOME/.local/bin" vx-verified
+          tar -xzf vx-linux-x86_64.tar.gz -C vx-verified
+          install -m 0755 vx-verified/vx "$HOME/.local/bin/vx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check vx

@@ -459,23 +459,30 @@ type machineEventFollower struct {
 // machineEventStartTimeout bounds how long opening the event stream may take
 // before the follow reports a start failure and the wait falls back to
 // polling. eventReopenDelay is the first wait between stream reopens after a
-// transient drop; each further drop doubles it, with jitter, up to the cap.
+// transient drop; the wait doubles after each drop that has delivered no
+// event since, with jitter, and never exceeds eventReopenMax including its
+// jitter. A stream that delivered an event again resets the escalation.
 const (
 	machineEventStartTimeout = 10 * time.Second
 	eventReopenDelay         = 100 * time.Millisecond
 	eventReopenMax           = 5 * time.Second
 )
 
-// eventReopenBackoff waits before reopening the event stream, doubling from
-// eventReopenDelay up to eventReopenMax with jitter spread across the whole
-// interval, so many followers do not retry in lockstep after a server blip.
-// It returns early when ctx ends.
-func eventReopenBackoff(ctx context.Context, delay time.Duration) time.Duration {
+// eventReopenBackoff waits before reopening the event stream. The wait is
+// delay plus jitter spread across the whole interval, capped at max including
+// the jitter, so many followers do not retry in lockstep after a server blip
+// and none waits longer than the cap. It returns the next delay, doubled and
+// capped at max. It returns early when ctx ends.
+func eventReopenBackoff(ctx context.Context, delay, max time.Duration) time.Duration {
+	wait := delay + time.Duration(rand.Int64N(int64(delay)))
+	if wait > max {
+		wait = max
+	}
 	select {
 	case <-ctx.Done():
-	case <-time.After(delay + time.Duration(rand.Int64N(int64(delay)))):
+	case <-time.After(wait):
 	}
-	return min(2*delay, eventReopenMax)
+	return min(2*delay, max)
 }
 
 // openMachineEvents starts the stream and waits for its initial metadata,
@@ -516,6 +523,12 @@ func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out cha
 	var given []*clusterctlpb.Event
 	var again []*clusterctlpb.Event
 	follow := true
+	// delivered tracks whether the current stream handed the follower an
+	// event: the reopen delay resets only after a stream has delivered one,
+	// not on every drop. reopen is the next reopen delay, escalated across
+	// drops and never reset by a drop itself.
+	delivered := false
+	reopen := eventReopenDelay
 	open := func() (grpc.ServerStreamingClient[clusterctlpb.Event], error) {
 		req := &clusterctlpb.EventsRequest{Follow: &follow}
 		if id != "" {
@@ -585,9 +598,15 @@ func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out cha
 				}
 				return
 			}
-			reopen := eventReopenDelay
+			// A stream that has delivered an event again starts the escalation
+			// over; backoff must not reset on every drop of a flapping
+			// stream, so reopen keeps its place across drops.
+			if delivered {
+				reopen = eventReopenDelay
+				delivered = false
+			}
 			for {
-				reopen = eventReopenBackoff(ctx, reopen)
+				reopen = eventReopenBackoff(ctx, reopen, eventReopenMax)
 				if ctx.Err() != nil {
 					return
 				}
@@ -601,6 +620,7 @@ func (c *grpcClient) followMachineEvents(ctx context.Context, id string, out cha
 			}
 			continue
 		}
+		delivered = true
 		if !fresh(ev) {
 			continue
 		}

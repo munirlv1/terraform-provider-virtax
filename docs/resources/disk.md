@@ -14,6 +14,16 @@ none or more than one is rejected at plan time, or at apply when the values
 were not known at plan and resolve to none or more than one (`size_bytes`
 must also be greater than zero).
 
+~> **Warning:** importing a disk whose configuration sets `image`, `url`, or
+`copy_of` plans a **replacement**, not an adoption. The API never reports
+those sources back, so import records them null and any configured source is
+a change to an immutable field — the existing disk is destroyed and a new one
+created (with a new ID and new contents; a copy re-copied from scratch). The
+safe import path is a disk whose configuration carries only `size_bytes`
+(an empty disk, where growth is an in-place update), and to manage
+image/url/copy disks without ever naming their source in configuration after
+import.
+
 ## Example Usage
 
 ```terraform
@@ -42,9 +52,9 @@ resource "virtax_disk" "fork_boot" {
 
 - `name` (String) Name of the disk. The cluster assigns one when omitted.
 - `size_bytes` (Number) Size in bytes of an empty disk. On an existing disk it can only grow; shrinking is an error. Computed for `image`, `url`, and `copy_of` disks.
-- `image` (String) OCI image to make the disk from, e.g. `docker.io/library/nginx:1.29`. Forces replacement when changed; a value that is not known at plan time (one that depends on a resource made in the same apply) plans the replacement too, so the apply does not fail with an inconsistent plan.
-- `url` (String) Public URL serving a raw disk image, held byte for byte. Forces replacement when changed, and a value that is not known at plan time plans the replacement too, as for `image`.
-- `copy_of` (String) ID of a disk to copy (shares its layers, writes to its own). Forces replacement when changed, and a value that is not known at plan time plans the replacement too, as for `image`.
+- `image` (String) OCI image to make the disk from, e.g. `docker.io/library/nginx:1.29`. Forces replacement when changed; a value that is not known at plan time (one that depends on a resource made in the same apply) plans the replacement too, so the apply does not fail with an inconsistent plan. On an imported disk, configuring a source the API never reports back plans a replacement — see the warning above; `size_bytes` is the import-safe attribute.
+- `url` (String) Public URL serving a raw disk image, held byte for byte. Forces replacement when changed, and a value that is not known at plan time plans the replacement too, as for `image`. The same import warning applies.
+- `copy_of` (String) ID of a disk to copy (shares its layers, writes to its own). Forces replacement when changed, and a value that is not known at plan time plans the replacement too, as for `image`. The same import warning applies.
 - `pinned` (Boolean) Keep the disk on every worker of its architecture (`Disk/Pin`), so a machine starts without fetching it first. Defaults to `false`; toggling is an in-place update.
 - `labels` (Map of String) Labels as key/value pairs, kept when omitted.
 - `tags` (List of String) Tags, kept when omitted.
@@ -65,3 +75,10 @@ Import a disk by ID or by name:
 terraform import virtax_disk.nginx dsk_...
 terraform import virtax_disk.nginx nginx-boot
 ```
+
+If the configuration names `image`, `url`, or `copy_of` for an imported disk,
+the first plan destroys and recreates it (see the warning at the top): the API
+does not report those sources back, so the configured value reads as a change
+to an immutable source. Keep only `size_bytes` configured for an imported
+empty disk, and keep the source attributes out of the configuration of an
+imported image/url/copy disk.

@@ -5,7 +5,14 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.11] - 2026-12-28
+
+Docs, CI, and test hardening on top of the live-verified 0.3.10 tree. The
+release's own changes are documentation, workflow, and regression tests: no
+provider RPC behavior changed, so the live-verified statements below carry
+over from the tree of 2026-12-28 (virtax 0.1.23 and 0.1.24, all 26 scenarios,
+`ACCEPTANCE-OK`) and were not re-run for this release; the new reopen-backoff
+behavior is covered by unit tests, not by a live cluster.
 
 ### Fixed
 
@@ -18,8 +25,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   description now follows the create-time exemption: the update RPC does not
   name it, the cluster keeps its own, and the read-back fills state.
   Configured unknowns and every other unknown attribute are still refused
-  before an RPC. Found by the live acceptance suite's running=false scenario
-  .
+  before an RPC. Found by the live acceptance suite's running=false scenario.
 - **Non-OCI create validation matches the API.** New EFI and point-fork creates
   reject non-empty `command`/`args` before any RPC. EFI creates and EFI forks
   also reject environment configuration. An OCI fork applies environment after
@@ -57,10 +63,13 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   saved point's `boot_disk` for rollback.
 
 These corrections were live-verified on 2026-12-28: the full acceptance
-suite passed all 26 scenarios (`ACCEPTANCE-OK`), author-reported, with no
-logs retained. The specific behaviors noted above as not live-verified
-(live first-boot workload behavior and successful duplicate-authorize
-semantics) remain unverified live.
+suite passed all 26 scenarios (`ACCEPTANCE-OK`) against virtax 0.1.23,
+author-reported, with no logs retained, and passed unchanged against
+virtax 0.1.24 the same day (in-place-upgraded cluster, rules 12
+unchanged; no provider change was needed for that release). The specific
+behaviors noted above as not live-verified (live first-boot workload
+behavior and successful duplicate-authorize semantics) remain unverified
+live.
 
 ### Added
 
@@ -76,16 +85,36 @@ semantics) remain unverified live.
   API, with the cluster's managed object kinds labeled as a subset.
 - **Security policy** ([`SECURITY.md`](SECURITY.md)) and a Code of Conduct
   ([`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)).
+- **Plan tests for the import-safe defaults.** The eight attributes that use
+  the `keepStateUnlessConfigured`/`defaultWhenNew` wiring (host `mode`/`port`,
+  public_port `protocol`/`net`/`target_port`, disk/point `pinned`, machine
+  `running`) are planned through the framework's protocol pipeline in both
+  cases that matter: an existing (imported) resource with the attribute
+  omitted keeps the state value without a replacement, and a new resource
+  with it omitted plans the documented default. Previously only the shared
+  plan modifiers were unit-tested, not the schema wiring of each attribute.
 
 ### Changed
 
+- **Docs warn about two destructive-by-design behaviors.** Configuring
+  `image`/`url`/`copy_of` on an imported disk plans a replacement (the API
+  never reports those sources back), so `size_bytes` is the import-safe
+  attribute; and omitting both egress attributes on an existing machine that
+  holds rules clears its policy to allow-all. Both pages state the behavior
+  as a warning, and the disk page repeats it in its schema entries and Import
+  section.
+- **README Limitations state the unit suite's coverage**: full
+  create/read/update/delete/import lifecycles against the fake cluster run
+  for 3 of the 9 resources; the rest are covered by mapping, validation, and
+  plan-modifier unit tests.
 - **CI pins third-party Actions to commit SHAs** (`actions/checkout`,
   `actions/setup-go`, `hashicorp/setup-terraform`), lint is blocking, and the
-  example fmt/init/validate checks run offline against a built provider
-  binary. `govulncheck` runs in CI but does not block merges.
+  example fmt/init/validate checks run with `dev_overrides` against a built
+  provider binary; the `direct {}` fallback means `terraform init` may still
+  need network access. `govulncheck` runs in CI but does not block merges.
 - **`internal/client/grpc.go` split into per-area files** (`grpc_disk.go`,
   `grpc_host.go`, `grpc_machine.go`, `grpc_network.go`, `grpc_point.go`,
-  `grpc_port.go`, `grpc_secrets.go`, `grpc_ssh.go`, and helpers) with no
+  `grpc_port.go`, `grpc_secrets.go`, and helpers) with no
   behavior change.
 - **ValidateConfig skips unresolved secret references** (crash fix), and the
   egress action/destination checks skip not-yet-known values at plan,
@@ -110,15 +139,23 @@ semantics) remain unverified live.
   100ms with jitter spread across the whole interval, reaching up to ~10s at
   the 5s cap, and a failed reopen is retried until the wait's context ends
   instead of ending the follow. `waitPhase` already derived an
-  always-cancelled context; its regression test stays.
+  always-cancelled context; its regression test stays. In this release the
+  escalation was corrected: the delay no longer restarts at 100ms on every
+  drop of a flapping stream — it keeps doubling across drops and resets only
+  once a stream has delivered an event again — and the wait itself is capped
+  at the 5s maximum including its jitter, where delay plus full-length jitter
+  could reach ~10s. Timing and attempt-count regression tests cover both.
 - **Comments aligned with code.** `ImageSays` is always set by `toDisk`
   (empty fields, not nil, for an uninspected image); `AuthorizeSSHKey`
   answers `KeyTwice` for a held key rather than succeeding idempotently;
   secret-store values do live in Terraform state — only the cluster never
   returns them.
-- **The acceptance workflow pins the vx installer.** Both the installer
-  script and the vx 0.1.24 release archive are checked against recorded
-  sha256 sums (verified against independent fetches on 2026-12-28).
+- **The acceptance workflow installs vx from the checksummed archive.** The
+  vx 0.1.24 release archive is checked against a recorded sha256 sum
+  (verified against independent fetches on 2026-12-28) and the binary on
+  PATH is extracted from that verified tarball, not installed through the
+  upstream installer script, so the run provably uses the checksummed
+  binary.
 
 ## [0.3.10] - 2026-12-27
 

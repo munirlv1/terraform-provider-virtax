@@ -64,6 +64,13 @@ resource "virtax_machine" "web" {
 }
 ```
 
+~> **Warning:** on an **existing** machine that holds egress rules, a
+configuration that omits both `egress_all` and `egress_rules` clears the
+machine's egress policy to allow-all. The plan shows the rules' removal and
+`egress_all` going to `true`, and the apply sends it. Declare
+`egress_rules` (or set `egress_all = false` for deny-all) to keep a policy.
+A new machine with neither attribute set simply gets the default allow-all.
+
 ### Fork from a point
 
 ```terraform
@@ -104,8 +111,8 @@ resource "virtax_machine" "fork" {
 - `env_from` (List of String) Secret stores whose every secret becomes a variable of its own name. Direct OCI create and OCI fork behavior is the same as `env`; rejected on EFI. Forces replacement.
 - `secret_files` (List of Object) Secrets mounted as files. Direct OCI create and OCI fork behavior is the same as `env`; rejected on EFI. Each has `path`, `secret` (`STORE/SECRET`), optional `mode` (canonical octal, e.g. `"0400"`; `"00400"` and `"0001"` are rejected), and optional `user`. `user = ""` is the cluster's no-user and is kept in state. Forces replacement.
 - `network_id` (String) Network to attach a net device (`net0`) to. `network_id = ""` is the cluster's no-network and is kept in state. Forces replacement when changed.
-- `egress_all` (Boolean) Let everything out of `net0` (`true`) or nothing out (`false`). A new machine with neither egress attribute set lets everything out; a network device made or plugged without a policy also gets everything out and is read as `true`. A cluster that stores no policy at all (`Egress::Unsaid`, an older build) lets nothing out and is read as `false`. Do not set together with `egress_rules`. A configuration that sets neither attribute means no rules, so on an existing machine it clears the rules the machine holds, and the plan shows that.
-- `egress_rules` (List of Object) Egress rules for `net0`, tried in order; traffic no rule matches is let out. An empty list is rejected at plan time, or at apply when the list was not known at plan and resolves to empty: omit the attribute to have no rules. On an existing machine, omitting the attribute with `egress_all` unset clears the rules the machine holds, and the plan shows that removal; declare the policy you want to keep. A value that is not known at plan time (one that depends on a resource made in the same apply) is read from the resolved configuration at apply, so the rule it names is the one applied. Each rule has:
+- `egress_all` (Boolean) Let everything out of `net0` (`true`) or nothing out (`false`). A new machine with neither egress attribute set lets everything out; a network device made or plugged without a policy also gets everything out and is read as `true`. A cluster that stores no policy at all (`Egress::Unsaid`, an older build) lets nothing out and is read as `false`. Do not set together with `egress_rules`. **Warning:** a configuration that sets neither attribute means no rules, so on an existing machine it clears the rules the machine holds — the policy becomes allow-all, and the plan shows that removal.
+- `egress_rules` (List of Object) Egress rules for `net0`, tried in order; traffic no rule matches is let out. An empty list is rejected at plan time, or at apply when the list was not known at plan and resolves to empty: omit the attribute to have no rules. On an existing machine, omitting the attribute with `egress_all` unset clears the rules the machine holds (the policy becomes allow-all), and the plan shows that removal; declare the policy you want to keep. A value that is not known at plan time (one that depends on a resource made in the same apply) is read from the resolved configuration at apply, so the rule it names is the one applied. Each rule has:
   - `action` (String, Required) `allow` or `deny`.
   - `to` (String, Required) IPv4 block, e.g. `0.0.0.0/0` or `10.0.0.0/8`.
   - `protocol` (String, Optional) `tcp`, `udp`, or `icmp`. Omit to match every protocol.

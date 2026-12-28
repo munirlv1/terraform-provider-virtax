@@ -171,8 +171,12 @@ The hackathon included verification work, with the following scope and limits:
 
 - CI runs on pushes to `main` and pull requests: formatting, build, vet, unit
   tests, lint, govulncheck (non-blocking), the provider binary build, and
-  offline fmt/init/validate checks for self-contained examples
-  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+  fmt/init/validate checks for self-contained examples
+  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Those example
+  checks are not guaranteed to be offline: they run with `dev_overrides` for
+  the provider, but the `direct {}` fallback in the override file means
+  `terraform init` may still reach the registry (the ci.yml comment says the
+  same).
 - The unit suite runs against an in-memory fake of the control API
   ([`internal/provider/fake_cluster_test.go`](internal/provider/fake_cluster_test.go)):
   the same RPCs over plain gRPC on a loopback port, answering out of
@@ -197,11 +201,14 @@ The hackathon included verification work, with the following scope and limits:
   not uniform: disk/point data sources, host readiness, pin/unpin, disk loss,
   and import-by-name are not exercised live by this suite.
 - Earlier releases were author-reported green against single-node virtax
-  0.1.21–0.1.23 clusters during development. The current tree was
-  author-reported green on the full live acceptance suite on 2026-12-28
-  (all 26 scenarios, `ACCEPTANCE-OK`), including the create-time EFI/fork
-  validation and script corrections; no logs or other artifacts are
-  retained. Virtax 0.1.22+
+  0.1.21–0.1.23 clusters during development; the tree of 2026-12-28 was
+  author-reported green on the full live acceptance suite against virtax
+  0.1.23 (all 26 scenarios, `ACCEPTANCE-OK`), including the create-time
+  EFI/fork validation and script corrections; no logs or other artifacts
+  are retained. The current tree was author-reported green on the full
+  live acceptance suite against virtax 0.1.24 on 2026-12-28 (all 26
+  scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 12
+  unchanged); no logs or other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 
@@ -336,10 +343,17 @@ Rules are tried in order; traffic no rule matches is let out. Set
 (or omit egress on a new machine) to let everything out, or change
 `egress_rules` in place. An empty `egress_rules = []` is rejected at plan
 time, or at apply when the list was not known at plan and resolves to empty:
-omit the attribute to have no rules. Omitting it on an existing machine
-means no rules too, so the rules it holds are cleared and the plan shows that
-removal (`egress_all` goes to `true`); declare the policy you want to keep. A
-value that is not known at plan time — one that depends on a resource made in
+omit the attribute to have no rules.
+
+~> **Warning:** omitting both `egress_all` and `egress_rules` on an **existing**
+machine that holds rules clears its policy to allow-all. "Neither attribute
+set" means no rules, so the plan shows the rules' removal and `egress_all`
+going to `true` — the apply really sends that clear. To keep a machine's
+rules, declare them in configuration; to keep a deny-all policy, set
+`egress_all = false`. A new machine with neither attribute set simply gets
+the default allow-all.
+
+A value that is not known at plan time — one that depends on a resource made in
 the same apply — is read from the resolved configuration at apply, so the rule
 it names is the one applied. A network device made or plugged without a policy
 gets everything out and reads as `egress_all = true`; a cluster that stores no
@@ -554,10 +568,16 @@ Published on the Terraform Registry as
   sensitive configuration, not a resource-state attribute. `Sensitive` does
   not sanitize arbitrary server errors or debug logs.
 - **Live scenarios are manual.** CI runs formatting, build, vet, unit tests,
-  lint, govulncheck (non-blocking), the provider binary build, and offline
-  example fmt/init/validate checks on pushes to `main` and pull requests; the
+  lint, govulncheck (non-blocking), the provider binary build, and example
+  fmt/init/validate checks on pushes to `main` and pull requests (the init
+  step may still need network access through the `direct {}` fallback); the
   live-cluster scenarios in
   `scripts/acceptance.sh` run against a cluster you provide, manually.
+- **Unit tests are end-to-end for 3 of the 9 resources.** The in-memory fake
+  of the control API drives full create/read/update/delete/import lifecycles
+  for network, disk, and machine only; the other resources are covered by
+  mapping, validation, and plan-modifier unit tests rather than end-to-end
+  runs, and no fake can catch protocol or live-cluster behavior it got wrong.
 
 ## Development
 
