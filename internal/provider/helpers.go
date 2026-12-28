@@ -604,7 +604,7 @@ func importTargetOf(kind, s string) importTarget {
 
 func isHexString(s string) bool {
 	for _, r := range s {
-		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return false
 		}
 	}

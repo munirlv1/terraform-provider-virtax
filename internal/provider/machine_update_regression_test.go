@@ -440,7 +440,7 @@ func TestMachineKindExistingForkUnknownExplicitValueReplaces(t *testing.T) {
 	machineKindRequiresReplace{}.PlanModifyString(ctx, planmodifier.StringRequest{
 		Config:      cfg,
 		State:       tfsdk.State{Raw: stateCfg.Raw, Schema: cfg.Schema},
-		Plan:        tfsdk.Plan{Raw: cfg.Raw, Schema: cfg.Schema},
+		Plan:        tfsdk.Plan(cfg),
 		StateValue:  types.StringValue("oci"),
 		PlanValue:   types.StringUnknown(),
 		ConfigValue: types.StringUnknown(),

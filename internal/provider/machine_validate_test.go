@@ -151,10 +151,10 @@ func TestCreateRejectsCommandArgsOnNonOCIWithoutRPC(t *testing.T) {
 			stub := &reviewCallClient{t: t}
 			r := &machineResource{}
 			configure(t, r, stub)
-			resp := &resource.CreateResponse{State: tfsdk.State{Schema: cfg.Schema, Raw: cfg.Raw}}
+			resp := &resource.CreateResponse{State: tfsdk.State(cfg)}
 			r.Create(ctx, resource.CreateRequest{
 				Config: cfg,
-				Plan:   tfsdk.Plan{Schema: cfg.Schema, Raw: cfg.Raw},
+				Plan:   tfsdk.Plan(cfg),
 			}, resp)
 			if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Summary(), "Unsupported on a non-OCI create") {
 				t.Fatalf("diagnostics = %v, want non-OCI create refusal", resp.Diagnostics)
