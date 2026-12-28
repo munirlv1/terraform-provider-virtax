@@ -11,7 +11,7 @@ import (
 // toHost maps a host. The mode sentinel keeps a newer cluster's mode from
 // reading as http.
 func toHost(h *clusterpb.Host) *Host {
-	mode := "http"
+	var mode string
 	switch h.GetMode() {
 	case clusterpb.Mode_MODE_HTTP:
 		mode = "http"

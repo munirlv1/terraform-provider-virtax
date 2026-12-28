@@ -10,7 +10,7 @@ import (
 )
 
 func toPort(p *clusterpb.PublicPort) *PublicPort {
-	protocol := "tcp"
+	var protocol string
 	switch p.GetProtocol() {
 	case clusterpb.Protocol_PROTOCOL_TCP:
 		protocol = "tcp"

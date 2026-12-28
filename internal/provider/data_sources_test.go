@@ -159,14 +159,14 @@ func TestLookupExactName(t *testing.T) {
 		t.Fatalf("single exact match failed: %s %v", diags, err)
 	}
 
-	_, diags, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
+	_, _, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
 		return []looseNameItem{{"mch_1", "web"}, {"mch_4", "web"}}, nil
 	}, "machine", idOf, nameOf)
 	if err == nil || !strings.Contains(err.Error(), "use id") {
 		t.Fatalf("error = %v, want the ambiguity error", err)
 	}
 
-	_, diags, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
+	_, _, err = lookupByName(t, func(ctx context.Context, m *client.Matching) ([]looseNameItem, error) {
 		return []looseNameItem{{"mch_2", "web-2"}}, nil
 	}, "machine", idOf, nameOf)
 	if err == nil || !strings.Contains(err.Error(), "no machine matches") {
