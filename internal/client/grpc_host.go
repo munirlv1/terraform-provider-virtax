@@ -69,6 +69,11 @@ func (c *grpcClient) GetHost(ctx context.Context, id string) (*Host, error) {
 	return getOne(ctx, "get host", retried(c.hosts.Get), &hostpb.GetRequest{Host: id}, toHost)
 }
 
+func (c *grpcClient) ListHosts(ctx context.Context, m *Matching) ([]*Host, error) {
+	return listAll(ctx, "list hosts", retried(c.hosts.List), &hostpb.ListRequest{Matching: matching(m)},
+		(*hostpb.ListAnswer).GetHosts, toHost)
+}
+
 func (c *grpcClient) UpdateHost(ctx context.Context, id string, d Described) (*Host, error) {
 	return getOne(ctx, "update host", grpcCall(c.hosts.Update),
 		&hostpb.UpdateRequest{Host: id, Described: described(d)}, toHost)

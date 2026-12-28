@@ -377,6 +377,7 @@ type Client interface {
 
 	CreateHost(ctx context.Context, spec HostSpec) (*Host, error)
 	GetHost(ctx context.Context, id string) (*Host, error)
+	ListHosts(ctx context.Context, matching *Matching) ([]*Host, error)
 	UpdateHost(ctx context.Context, id string, d Described) (*Host, error)
 	PointHost(ctx context.Context, id, machineID string, port uint32) (*Host, error)
 	DetachHost(ctx context.Context, id string) (*Host, error)

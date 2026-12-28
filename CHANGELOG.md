@@ -5,6 +5,23 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`virtax_host` and `virtax_public_port` data sources**, by `id` or by
+  `name`, following the existing machine/network/disk/point lookup pattern
+  (exactly one match, or the error asks for the `id`). Adds
+  `client.ListHosts`; ports already listed. Registry docs pages, per-data-source
+  examples, and the README/diagram counts updated to 6 data sources. The
+  acceptance suite's data-source lookups still cover machine/network only;
+  the new lookups were smoke-verified live by id and by name.
+- **Real-use examples**: `examples/migration-dry-run`,
+  `examples/incident-fork`, and `examples/pr-preview`, each capturing a
+  point and rehearsing on a fork copied from its frozen boot disk, with
+  cleanup steps. The full acceptance suite passed all 26 scenarios
+  (`ACCEPTANCE-OK`) against virtax 0.1.24 for this release.
+
 ## [0.3.11] - 2026-12-28
 
 Docs, CI, and test hardening on top of the live-verified 0.3.10 tree. The

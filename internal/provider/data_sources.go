@@ -339,3 +339,156 @@ func (d *pointDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		Tags:       listValue(p.Tags),
 	})...)
 }
+
+type hostDataSource struct{ baseDataSource }
+
+type hostDataSourceModel struct {
+	ID         types.String `tfsdk:"id"`
+	LookupName types.String `tfsdk:"name"`
+	Hostname   types.String `tfsdk:"hostname"`
+	Mode       types.String `tfsdk:"mode"`
+	MachineID  types.String `tfsdk:"machine_id"`
+	Port       types.Int64  `tfsdk:"port"`
+	Ready      types.Bool   `tfsdk:"ready"`
+	Resolves   types.Bool   `tfsdk:"resolves"`
+	Wakes      types.Bool   `tfsdk:"wakes"`
+	Labels     types.Map    `tfsdk:"labels"`
+	Tags       types.List   `tfsdk:"tags"`
+}
+
+func NewHostDataSource() datasource.DataSource { return &hostDataSource{} }
+
+func (d *hostDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_host"
+}
+
+func (d *hostDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax host by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":         schema.StringAttribute{Optional: true, Computed: true, Description: "Host ID. Give this or name."},
+			"name":       schema.StringAttribute{Optional: true, Computed: true, Description: "Host name to match. Give this or id."},
+			"hostname":   schema.StringAttribute{Computed: true},
+			"mode":       schema.StringAttribute{Computed: true},
+			"machine_id": schema.StringAttribute{Computed: true},
+			"port":       schema.Int64Attribute{Computed: true},
+			"ready": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether the host is ready: the name resolves and, for mode tls, a certificate is issued.",
+			},
+			"resolves": schema.BoolAttribute{Computed: true},
+			"wakes":    schema.BoolAttribute{Computed: true},
+			"labels":   schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":     schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *hostDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg hostDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	h, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetHost, d.client.ListHosts,
+		"host", func(v *client.Host) string { return v.ID }, func(v *client.Host) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read host failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, hostDataSourceModel{
+		ID:         types.StringValue(h.ID),
+		LookupName: types.StringValue(h.Name),
+		Hostname:   types.StringValue(h.Hostname),
+		Mode:       types.StringValue(h.Mode),
+		MachineID:  optionalString(h.MachineID),
+		Port:       types.Int64Value(int64(h.Port)),
+		Ready:      types.BoolValue(h.Ready),
+		Resolves:   types.BoolValue(h.Resolves),
+		Wakes:      types.BoolValue(h.Wakes),
+		Labels:     labelsValue(ctx, h.Labels),
+		Tags:       listValue(h.Tags),
+	})...)
+}
+
+type publicPortDataSource struct{ baseDataSource }
+
+type publicPortDataSourceModel struct {
+	ID         types.String `tfsdk:"id"`
+	LookupName types.String `tfsdk:"name"`
+	Range      types.String `tfsdk:"range"`
+	Protocol   types.String `tfsdk:"protocol"`
+	Address    types.String `tfsdk:"address"`
+	Port       types.Int64  `tfsdk:"port"`
+	MachineID  types.String `tfsdk:"machine_id"`
+	Net        types.String `tfsdk:"net"`
+	TargetPort types.Int64  `tfsdk:"target_port"`
+	From       types.List   `tfsdk:"from"`
+	Labels     types.Map    `tfsdk:"labels"`
+	Tags       types.List   `tfsdk:"tags"`
+}
+
+func NewPublicPortDataSource() datasource.DataSource { return &publicPortDataSource{} }
+
+func (d *publicPortDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_public_port"
+}
+
+func (d *publicPortDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Look up an existing virtax public port by id or name.",
+		Attributes: map[string]schema.Attribute{
+			"id":          schema.StringAttribute{Optional: true, Computed: true, Description: "Public port ID. Give this or name."},
+			"name":        schema.StringAttribute{Optional: true, Computed: true, Description: "Public port name to match. Give this or id."},
+			"range":       schema.StringAttribute{Computed: true},
+			"protocol":    schema.StringAttribute{Computed: true},
+			"address":     schema.StringAttribute{Computed: true},
+			"port":        schema.Int64Attribute{Computed: true},
+			"machine_id":  schema.StringAttribute{Computed: true, Description: "Machine the port routes to, null while the port is detached."},
+			"net":         schema.StringAttribute{Computed: true},
+			"target_port": schema.Int64Attribute{Computed: true},
+			"from":        schema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"labels":      schema.MapAttribute{Computed: true, ElementType: types.StringType},
+			"tags":        schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		},
+	}
+}
+
+func (d *publicPortDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg publicPortDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	p, err := lookup(ctx, d.client, cfg.ID, cfg.LookupName, d.client.GetPort, d.client.ListPorts,
+		"public port", func(v *client.PublicPort) string { return v.ID }, func(v *client.PublicPort) string { return v.Name },
+		&resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Read public port failed", err.Error())
+		return
+	}
+	out := publicPortDataSourceModel{
+		ID:         types.StringValue(p.ID),
+		LookupName: types.StringValue(p.Name),
+		Range:      types.StringValue(p.Range),
+		Protocol:   types.StringValue(p.Protocol),
+		Address:    optionalString(p.Address),
+		Port:       types.Int64Value(int64(p.Port)),
+		From:       listValue(p.From),
+		Labels:     labelsValue(ctx, p.Labels),
+		Tags:       listValue(p.Tags),
+	}
+	if p.Target != nil {
+		out.MachineID = optionalString(p.Target.MachineID)
+		out.Net = optionalString(p.Target.Net)
+		out.TargetPort = types.Int64Value(int64(p.Target.Port))
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+}

@@ -24,7 +24,7 @@
   <!-- Provider -->
   <rect class="box" x="270" y="85" width="240" height="100"/>
   <text class="t" x="390" y="120" text-anchor="middle">terraform-provider-virtax</text>
-  <text class="ts" x="390" y="142" text-anchor="middle">9 resources, 4 data sources</text>
+  <text class="ts" x="390" y="142" text-anchor="middle">9 resources, 6 data sources</text>
   <text class="ts" x="390" y="162" text-anchor="middle">plugin protocol v6</text>
 
   <!-- arrow 2 -->

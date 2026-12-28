@@ -133,5 +133,7 @@ func (p *virtaxProvider) DataSources(_ context.Context) []func() datasource.Data
 		NewNetworkDataSource,
 		NewDiskDataSource,
 		NewPointDataSource,
+		NewHostDataSource,
+		NewPublicPortDataSource,
 	}
 }

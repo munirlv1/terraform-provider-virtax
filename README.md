@@ -43,8 +43,9 @@ virtax cluster.
 | `virtax_registry_credential` | A private-registry sign-in |
 | `virtax_ssh_key` | A public key at an SSH gateway |
 
-**4 data sources:** `virtax_machine`, `virtax_network`, `virtax_disk`,
-`virtax_point` — look up existing cluster objects by `id` or by `name`.
+**6 data sources:** `virtax_machine`, `virtax_network`, `virtax_disk`,
+`virtax_point`, `virtax_host`, `virtax_public_port` — look up existing cluster
+objects by `id` or by `name`.
 
 ## Quickstart
 
@@ -160,7 +161,7 @@ not perform an HTTP check or capture/fork a point; see `web-server` and
 
 This provider was built solo during the **virtax holiday hackathon**
 (Dec 2026 – Jan 2027). What it does today stands on its own: 9 resources and
-4 data sources over the cluster's gRPC control API, machine egress policy
+6 data sources over the cluster's gRPC control API, machine egress policy
 (`egress_all`/`egress_rules`), write-only secret handling, pins, full CRUD
 with wait-for-ready semantics, in-place resize, import (by id and, where
 unambiguous, by name), and drift refresh. Registry packaging lives in
@@ -509,6 +510,8 @@ data "virtax_machine" "web" { name = "web" }
 data "virtax_network" "net" { name = "demo" }
 data "virtax_disk" "boot"   { id   = "dsk_..." }
 data "virtax_point" "snap"  { name = "before-upgrade" }
+data "virtax_host" "app"    { name = "app" }
+data "virtax_public_port" "p" { id = "prt_..." }
 
 output "web_ip" { value = data.virtax_machine.web.ip_address }
 ```

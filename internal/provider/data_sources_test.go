@@ -1,11 +1,63 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	datasourceschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
+
+// datasourceSchema is the schema a data source's Schema method fills.
+type datasourceSchema = datasourceschema.Schema
+
+// configureDataSource points a data source at the client, as the framework's
+// Configure does: the client lands in the data source's embedded
+// baseDataSource.
+func configureDataSource(t *testing.T, d datasource.DataSource, c client.Client) {
+	t.Helper()
+	resp := &datasource.ConfigureResponse{}
+	d.(datasource.DataSourceWithConfigure).Configure(
+		context.Background(), datasource.ConfigureRequest{ProviderData: c}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("configure data source: %s", resp.Diagnostics)
+	}
+}
+
+// objectWithDataSource builds the data source's object value holding the
+// model's id/name and leaving every other attribute null, the way a bare
+// id-only configuration plans.
+func objectWithDataSource(t *testing.T, sch datasourceSchema, cfg any) tftypes.Value {
+	t.Helper()
+	objType := sch.Type().TerraformType(context.Background()).(tftypes.Object)
+	values := map[string]tftypes.Value{}
+	for name, attrType := range objType.AttributeTypes {
+		values[name] = tftypes.NewValue(attrType, nil)
+	}
+	switch want := cfg.(type) {
+	case hostDataSourceModel:
+		values["id"] = tftypes.NewValue(objType.AttributeTypes["id"], want.ID.ValueString())
+		if !want.LookupName.IsNull() {
+			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
+		}
+	case publicPortDataSourceModel:
+		values["id"] = tftypes.NewValue(objType.AttributeTypes["id"], want.ID.ValueString())
+		if !want.LookupName.IsNull() {
+			values["name"] = tftypes.NewValue(objType.AttributeTypes["name"], want.LookupName.ValueString())
+		}
+	default:
+		t.Fatalf("unsupported data source config %T", cfg)
+	}
+	return tftypes.NewValue(objType, values)
+}
 
 func TestLookupMatching(t *testing.T) {
 	if _, err := lookupMatching(types.StringNull(), types.StringNull()); err == nil {
@@ -36,5 +88,194 @@ func TestOneMatch(t *testing.T) {
 	}
 	if _, err := oneMatch([]item{{"mch_1", "web"}, {"mch_2", "web"}}, "machine", `name "web"`, idOf, nameOf); err == nil || !strings.Contains(err.Error(), "use id") {
 		t.Fatalf("duplicate match error = %v", err)
+	}
+}
+
+// hostPortStub answers the two reads the host and public-port data sources
+// make: GetHost and GetPort. Anything else reaching it is a bug the nil
+// dereference or zero result catches.
+type hostPortStub struct {
+	client.Client
+	host    *client.Host
+	port    *client.PublicPort
+	hostErr error
+	portErr error
+}
+
+func (s *hostPortStub) GetHost(context.Context, string) (*client.Host, error) {
+	return s.host, s.hostErr
+}
+
+func (s *hostPortStub) GetPort(context.Context, string) (*client.PublicPort, error) {
+	return s.port, s.portErr
+}
+
+func readHostDataSource(t *testing.T, c client.Client, cfg hostDataSourceModel) (hostDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	d := &hostDataSource{}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("host data source schema: %s", resp.Diagnostics)
+	}
+	sch := resp.Schema
+	configureDataSource(t, d, c)
+	raw := objectWithDataSource(t, sch, cfg)
+	config := tfsdk.Config{Schema: sch, Raw: raw}
+	out := &datasource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: raw}}
+	d.Read(ctx, datasource.ReadRequest{Config: config}, out)
+	var got hostDataSourceModel
+	if !out.Diagnostics.HasError() {
+		if diags := out.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("host state: %v", diags)
+		}
+	}
+	return got, out.Diagnostics
+}
+
+func readPublicPortDataSource(t *testing.T, c client.Client, cfg publicPortDataSourceModel) (publicPortDataSourceModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	d := &publicPortDataSource{}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("public port data source schema: %s", resp.Diagnostics)
+	}
+	sch := resp.Schema
+	configureDataSource(t, d, c)
+	raw := objectWithDataSource(t, sch, cfg)
+	config := tfsdk.Config{Schema: sch, Raw: raw}
+	out := &datasource.ReadResponse{State: tfsdk.State{Schema: sch, Raw: raw}}
+	d.Read(ctx, datasource.ReadRequest{Config: config}, out)
+	var got publicPortDataSourceModel
+	if !out.Diagnostics.HasError() {
+		if diags := out.State.Get(ctx, &got); diags.HasError() {
+			t.Fatalf("public port state: %v", diags)
+		}
+	}
+	return got, out.Diagnostics
+}
+
+func TestHostDataSourceReadsByID(t *testing.T) {
+	stub := &hostPortStub{host: &client.Host{
+		ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com",
+		Mode: "http", MachineID: "mch_0123456789abcdef0123", Port: 8080,
+		Ready: true, Resolves: true, Wakes: true, Labels: map[string]string{"env": "prod"},
+	}}
+	got, diags := readHostDataSource(t, stub, hostDataSourceModel{
+		ID: types.StringValue("hst_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("host data source read: %s", diags)
+	}
+	if got.Hostname.ValueString() != "app.example.com" || got.Mode.ValueString() != "http" ||
+		got.MachineID.ValueString() != "mch_0123456789abcdef0123" ||
+		got.Port.ValueInt64() != 8080 || !got.Ready.ValueBool() || !got.Resolves.ValueBool() || !got.Wakes.ValueBool() {
+		t.Fatalf("host read = %+v", got)
+	}
+	if got.Labels.IsNull() || got.LookupName.ValueString() != "app" {
+		t.Fatalf("host read labels/name = %+v", got)
+	}
+}
+
+func TestHostDataSourceDetachedMachineIsNull(t *testing.T) {
+	stub := &hostPortStub{host: &client.Host{
+		ID: "hst_0123456789abcdef0123", Name: "app", Hostname: "app.example.com", Mode: "http",
+	}}
+	got, diags := readHostDataSource(t, stub, hostDataSourceModel{
+		ID: types.StringValue("hst_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("host data source read: %s", diags)
+	}
+	if !got.MachineID.IsNull() {
+		t.Fatalf("detached host machine_id = %v, want null", got.MachineID)
+	}
+}
+
+func TestHostDataSourceLookupError(t *testing.T) {
+	stub := &hostPortStub{hostErr: errors.New("boom")}
+	_, diags := readHostDataSource(t, stub, hostDataSourceModel{
+		ID: types.StringValue("hst_0123456789abcdef0123"),
+	})
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "Read host failed") {
+		t.Fatalf("host lookup error = %v", diags)
+	}
+}
+
+func TestPublicPortDataSourceReadsByID(t *testing.T) {
+	stub := &hostPortStub{port: &client.PublicPort{
+		ID: "prt_0123456789abcdef0123", Name: "web", Range: "ports", Address: "203.0.113.7",
+		Port: 8080, Protocol: "tcp", From: []string{"203.0.113.0/24"},
+		Target: &client.PortTarget{MachineID: "mch_0123456789abcdef0123", Net: "net0", Port: 80},
+		Labels: map[string]string{"service": "web"},
+	}}
+	got, diags := readPublicPortDataSource(t, stub, publicPortDataSourceModel{
+		ID: types.StringValue("prt_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("public port data source read: %s", diags)
+	}
+	if got.Range.ValueString() != "ports" || got.Address.ValueString() != "203.0.113.7" ||
+		got.Port.ValueInt64() != 8080 || got.Protocol.ValueString() != "tcp" ||
+		got.MachineID.ValueString() != "mch_0123456789abcdef0123" ||
+		got.Net.ValueString() != "net0" || got.TargetPort.ValueInt64() != 80 {
+		t.Fatalf("public port read = %+v", got)
+	}
+	if got.From.IsNull() || got.Labels.IsNull() || got.LookupName.ValueString() != "web" {
+		t.Fatalf("public port read from/labels/name = %+v", got)
+	}
+}
+
+func TestPublicPortDataSourceTargetless(t *testing.T) {
+	stub := &hostPortStub{port: &client.PublicPort{
+		ID: "prt_0123456789abcdef0123", Name: "web", Range: "ports", Port: 8080, Protocol: "udp",
+	}}
+	got, diags := readPublicPortDataSource(t, stub, publicPortDataSourceModel{
+		ID: types.StringValue("prt_0123456789abcdef0123"),
+	})
+	if diags.HasError() {
+		t.Fatalf("public port data source read: %s", diags)
+	}
+	if !got.MachineID.IsNull() || !got.Net.IsNull() || !got.TargetPort.IsNull() {
+		t.Fatalf("targetless port = %+v, want null machine_id/net/target_port", got)
+	}
+}
+
+func TestPublicPortDataSourceLookupError(t *testing.T) {
+	stub := &hostPortStub{portErr: errors.New("boom")}
+	_, diags := readPublicPortDataSource(t, stub, publicPortDataSourceModel{
+		ID: types.StringValue("prt_0123456789abcdef0123"),
+	})
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "Read public port failed") {
+		t.Fatalf("public port lookup error = %v", diags)
+	}
+}
+
+func TestProviderRegistersSixDataSources(t *testing.T) {
+	p := &virtaxProvider{version: "test"}
+	resp := &datasource.MetadataResponse{}
+	datasources := p.DataSources(context.Background())
+	if len(datasources) != 6 {
+		t.Fatalf("provider registers %d data sources, want 6", len(datasources))
+	}
+	want := map[string]bool{
+		"virtax_machine": false, "virtax_network": false, "virtax_disk": false,
+		"virtax_point": false, "virtax_host": false, "virtax_public_port": false,
+	}
+	for _, new := range datasources {
+		d := new()
+		d.Metadata(context.Background(), datasource.MetadataRequest{ProviderTypeName: "virtax"}, resp)
+		if _, ok := want[resp.TypeName]; !ok {
+			t.Fatalf("unexpected data source type %q", resp.TypeName)
+		}
+		want[resp.TypeName] = true
+	}
+	for name, seen := range want {
+		if !seen {
+			t.Fatalf("data source %q is not registered", name)
+		}
 	}
 }
