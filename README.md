@@ -29,7 +29,7 @@ be imported, drift is refreshed from the API on every plan, and plans show
 what will change before it does — ordinary infrastructure-as-code for a
 virtax cluster.
 
-**9 resources:**
+**10 resources:**
 
 | Resource | What it manages |
 |---|---|
@@ -42,6 +42,7 @@ virtax cluster.
 | `virtax_secret_store` | A store of secret values |
 | `virtax_registry_credential` | A private-registry sign-in |
 | `virtax_ssh_key` | A public key at an SSH gateway |
+| `virtax_proven_change` | A machine change proven on forks before an approved apply promotes it |
 
 **6 data sources:** `virtax_machine`, `virtax_network`, `virtax_disk`,
 `virtax_point`, `virtax_host`, `virtax_public_port` — look up existing cluster
@@ -160,7 +161,7 @@ not perform an HTTP check or capture/fork a point; see `web-server` and
 ## Hackathon scope and verification
 
 This provider was built solo during the **virtax holiday hackathon**
-(Dec 2026 – Jan 2027). What it does today stands on its own: 9 resources and
+(Dec 2026 – Jan 2027). What it does today stands on its own: 10 resources and
 6 data sources over the cluster's gRPC control API, machine egress policy
 (`egress_all`/`egress_rules`), write-only secret handling, pins, full CRUD
 with wait-for-ready semantics, in-place resize, import (by id and, where
@@ -187,7 +188,7 @@ The hackathon included verification work, with the following scope and limits:
   including reads of objects deleted out of band (the API's `NOT_FOUND`), plus
   provider-level validation, plan-modifier, wait-timeout, and client
   regression tests — no cluster, no API key, no `vx`, `-race` clean. It is a
-  fake, not the real API: it covers 4 of the 9 resources end-to-end and cannot
+  fake, not the real API: it covers 5 of the 10 resources end-to-end and cannot
   catch protocol or live-cluster behavior the fake got wrong.
 - The live acceptance suite,
   [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 26 scenario
@@ -613,10 +614,12 @@ Published on the Terraform Registry as
   step may still need network access through the `direct {}` fallback); the
   live-cluster scenarios in
   `scripts/acceptance.sh` run against a cluster you provide, manually.
-- **Unit tests are end-to-end for 4 of the 9 resources.** The in-memory fake
+- **Unit tests are end-to-end for 5 of the 10 resources.** The in-memory fake
   of the control API drives full create/read/update/delete/import lifecycles
   for network, disk, machine, and registry credential (whose fake server also
-  covers drift and read-of-removed); the other resources are covered by
+  covers drift and read-of-removed), and the proven-change resource runs its
+  whole prove/promote/destroy story against the same fake's exec streams and
+  a small modeled filesystem; the other resources are covered by
   mapping, validation, and plan-modifier unit tests rather than end-to-end
   runs, and no fake can catch protocol or live-cluster behavior it got wrong.
 

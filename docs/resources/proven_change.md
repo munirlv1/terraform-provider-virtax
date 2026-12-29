@@ -1,0 +1,157 @@
+---
+page_title: "virtax_proven_change Resource - virtax"
+subcategory: "Machines"
+description: |-
+  A machine change proven on forks before an approved apply promotes it to production.
+---
+
+# virtax_proven_change
+
+A machine change proven before it is promoted. An apply without `approve`
+captures a point of the target machine, forks a workshop from it where the
+`agent_command` runs (the task and the agent's credentials on its stdin),
+extracts the change script the agent wrote, re-runs that exact script on a
+second, clean fork of the same point and runs `check` after it. Only when the
+check passes does the apply end with `status = "proven"`, the script and its
+`proof_id` (the first 12 characters of the script's SHA-256) in state.
+Production is not touched.
+
+A second apply with `approve = <proof_id>` captures a fresh rollback point of
+production, re-runs the same script once more on a third fork, then writes a
+promotion marker on production and runs script and check there. That ends
+with `status = "promoted"`. Any failure of the script or the check in
+production ends with `status = "needs_human"` and the rollback point in
+`rollback_point_id` — the provider never rolls back by itself. An approve
+that is set on the first apply is refused: nothing is proven yet, so there
+is no proof_id to name.
+
+The agent's LLM API key and SSH key come from the provider's own environment
+(`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`), travel to the agent on its
+standard input, and are refused from the change script and its outputs: a
+script that carries a credential is rejected before anything is proven. When
+a failed agent run quotes its own output in the error, the credentials are
+redacted from the quote. No credential, and no agent output beyond the
+script, enters the state.
+
+Every change to this resource other than `approve` replaces it: the proof is
+tied to the exact task, agent command and check it ran under. An `approve`
+that does not name the current script's `proof_id` is refused and marks the
+resource `disapproved`; the matching approve after it promotes — no replace,
+no re-proof.
+
+## Example Usage
+
+```terraform
+# After reading script in state and deciding, promote:
+#   terraform apply -var="approve=<proof_id from state>"
+variable "approve" {
+  type    = string
+  default = ""
+}
+
+resource "virtax_proven_change" "tls" {
+  machine_id    = virtax_machine.web.id
+  name          = "web-tls-hardening"
+  task          = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
+  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  check = <<-EOT
+    answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
+    redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)
+    test "$answer" = 200 || { echo "https does not answer 200: $answer"; exit 1; }
+    test "$redirect" = 301 || { echo "http does not redirect: $redirect"; exit 1; }
+  EOT
+  approve       = var.approve
+}
+```
+
+## Argument Reference
+
+- `machine_id` (String) Machine whose change this resource proves and applies.
+  Forks are cut from it; nothing on it changes until an approved promotion.
+  Forces replacement when changed.
+- `task` (String) The change task, given to the agent on its standard input.
+  Describe the wanted end state, in the language of the check. Forces
+  replacement when changed.
+- `agent_command` (String) The command the provider runs on the workshop fork
+  through `sh -c`, with the task and the credentials on stdin (the task
+  first, then the LLM key and the SSH key on their own lines after a
+  credentials marker) and the working directory already holding an empty
+  `/root/change-artifacts`. It must write the change script to
+  `/root/change-artifacts/change.sh` (and may add a `verify.txt` note) and
+  exit 0. Forces replacement when changed.
+- `check` (String) The check, run through `sh -c` after the change script on
+  every fork and in production. It must be read-only, exit 0 when the machine
+  holds the wanted end state, and say on its standard output what is wrong
+  when it does not. A check shorter than 40 characters is refused at plan
+  time: one that small cannot tell the wanted end state from a careless
+  change. Forces replacement when changed.
+- `approve` (String) The `proof_id` of the script to promote, copied from this
+  resource's state once it reports `status = "proven"`. Empty (the default)
+  means not yet approved; an approve on the create apply is refused, since
+  nothing is proven to name. A value that does not match the current script's
+  `proof_id` is refused and marks the resource `disapproved`; the matching
+  value promotes, from `proven` and from `disapproved` alike.
+- `name` (String) Base of the resource's helper machines' and points' names;
+  the cluster assigns one when omitted. The helper names build on it: base +
+  `-pc-a`, `-pc-b`, `-pc-c` and the points' suffixes.
+- `labels` (Map of String) Labels for the helper machines, disks and points,
+  on top of the provider's own `proven-change` marker (a `proven-change` key
+  here is overwritten by the marker).
+- `tags` (List of String) Tags for the helper machines, disks and points.
+
+## Attribute Reference
+
+- `id` (String) The change's id: `pcv-` followed by the script's `proof_id`.
+- `script` (String) The change script exactly as it ran on the clean fork and
+  in production — the thing a human reads before approving. Null until one is
+  proven.
+- `proof_id` (String) The first 12 characters of the script's SHA-256: the
+  value `approve` must name, and what the promotion marker on production
+  holds. Null until a script is proven.
+- `status` (String) `proven` once the script ran clean on the forks, `promoted`
+  once an approved apply ran it on production, `needs_human` when it or the
+  check failed in production (the rollback point is in `rollback_point_id`,
+  no rollback was performed), or `disapproved` when an `approve` did not match
+  the `proof_id` (the matching approve after it promotes).
+- `rollback_point_id` (String) The point captured from production at the
+  promotion, kept until destroy: what a human rolls back to with
+  `virtax_point` when the change must leave.
+- `leftover_forks` (Set of String) Helper fork machines a failed removal left
+  behind, retried by the next apply or destroy. They carry the label
+  `proven-change=fork`.
+- `leftover_disks` (Set of String) The helper forks' copied boot disks a
+  failed removal left behind — a disk with no fork left (its fork was
+  removed, or the removal failed before the fork was recorded) is removed
+  too — retried by the next apply or destroy.
+- `leftover_points` (Set of String) Captured points a failed removal left
+  behind, retried by the next apply or destroy. They carry the label
+  `proven-change=rollback`.
+
+## Import
+
+Not supported: the proof lives in this resource's state and cannot be
+re-derived from the cluster. Apply a new capture instead.
+
+## Notes
+
+- The workshop fork (A), the proof fork (B) and the re-test fork (C) are
+  removed as soon as their part is done; a failed removal leaves their ids in
+  the `leftover_*` sets and the next apply or destroy retries them. When a
+  failed create cannot remove its helpers either, the state goes out with
+  those ids in the `leftover_*` sets, so the retry never depends on reading
+  a warning.
+- Destroy removes the helper leftovers and the rollback point. It does **not**
+  roll production back: the change stays, and a human who wants the rollback
+  point afterwards should capture its id before destroying.
+- The promotion marker (`/var/lib/proven-change/marker`) holds the promoted
+  script's `proof_id`, and the `.done` file next to it is written only
+  after the script and the check passed in production. A second
+  promotion of the same script is a no-op; a promotion of another script is
+  refused while the marker stands. A marker without the `.done` file is a
+  run that never completed: the next approved apply runs the script again
+  instead of claiming the promotion.
+- `needs_human` is a decision for a person: no apply promotes it again, even
+  with the matching approve. Roll production back from the rollback point
+  with `virtax_point` (a manual restore), or replace the resource for a
+  fresh proof. A `disapproved` status is different: it only marked one
+  refused approve, and the matching approve after it promotes.

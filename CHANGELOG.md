@@ -5,6 +5,46 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- **`virtax_proven_change` resource**: a machine change proven on forks before
+  an approved apply promotes it to production. Apply 1 (prove) captures a
+  point of the target machine, runs the configured `agent_command` on a
+  workshop fork (the task and the agent's credentials on its stdin), extracts
+  the change script the agent wrote to `/root/change-artifacts/change.sh`,
+  re-runs that exact script on a clean fork of the same point, and runs the
+  configured `check` after it. Only a passing check ends the apply with
+  `status = "proven"`, the `script` and its `proof_id` (the first 12
+  characters of the script's SHA-256) in state; production is untouched.
+  Apply 2 (promote, `approve = proof_id`) captures a fresh rollback point,
+  re-runs the script on one more clean fork, writes a promotion marker on
+  production, then runs script and check there: `status = "promoted"`. A
+  failed script or check in production is `needs_human` with the rollback
+  point in `rollback_point_id` — the provider never rolls back by itself.
+- The agent's LLM API key and SSH key are read from the provider's own
+  environment (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`) and travel to
+  the agent on its standard input; a change script or verify output that
+  carries either is refused before anything is proven. No credential and no
+  agent transcript enters the state.
+- Any configuration change other than `approve` replaces the resource. An
+  `approve` that does not name the current script's `proof_id` is refused and
+  marks the resource `disapproved`. A promotion whose marker is already on
+  production is a no-op for the same script and refused for another.
+- Helper forks, their copied boot disks and the captured points are recorded
+  in the state (`leftover_forks`, `leftover_disks`, `leftover_points`) when a
+  removal fails and are retried by the next apply or destroy; cleanup on the
+  error paths runs detached from the request's context, so Ctrl+C still
+  removes what was made. Destroy removes the leftovers and the rollback
+  point; production is not rolled back.
+- `client.ExecMachine`: run one command inside a machine over the inside Exec
+  stream (stdin fed byte-exactly, output collected until the command exits) —
+  the same path `vx machine exec` takes.
+- `examples/proven-change`: a runnable stack proving one small change end to
+  end with a deterministic, clearly labeled TEST AGENT (no LLM, no key);
+  swap `agent_command` for a real agent to prove a real change.
+
 ## [0.3.15] - 2026-12-29
 
 Hardening across the client, the provider, and the release plumbing. Live

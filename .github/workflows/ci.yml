@@ -99,12 +99,13 @@ jobs:
           EOF
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
-          # demo, point-fork and web-server are self-contained stacks. host has
-          # its only host resource commented out, and provider contains only
-          # provider configuration; their checks cover active configuration only.
+          # demo, point-fork, web-server and proven-change are self-contained
+          # stacks. host has its only host resource commented out, and
+          # provider contains only provider configuration; their checks cover
+          # active configuration only.
           # incident-fork, migration-dry-run and pr-preview are self-contained
           # stacks too: their applies need a cluster, but validate needs none.
-          for example in demo point-fork web-server incident-fork migration-dry-run pr-preview host provider; do
+          for example in demo point-fork web-server proven-change incident-fork migration-dry-run pr-preview host provider; do
             mkdir "$tmp/$example"
             cp examples/"$example"/*.tf "$tmp/$example/"
             terraform -chdir="$tmp/$example" fmt -check -diff

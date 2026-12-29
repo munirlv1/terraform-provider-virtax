@@ -8,7 +8,7 @@ The provider was written for the virtax holiday hackathon (December 2026) and
 then hardened in repeated rounds: independent reviews of the code and docs,
 fixes for the findings, a live acceptance scenario per behaviour fix, and a
 re-run of the whole suite before each release. Those rounds took the
-provider from a working prototype to the current 9 resources and 6 data
+provider from a working prototype to the current 10 resources and 6 data
 sources, mostly closing plan-time and apply-time edge cases around unknown
 values, imports, and drift.
 

@@ -1,0 +1,1225 @@
+package provider
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+)
+
+// The statuses virtax_proven_change reports, in the order a change reaches
+// them.
+const (
+	provenStatusPending     = "pending"     // created, not yet proven (unused: create proves at once, kept for the docs' story)
+	provenStatusProven      = "proven"      // the script ran clean on fork A and fork B
+	provenStatusPromoted    = "promoted"    // approved, re-tested on fork C, applied to production
+	provenStatusNeedsHuman  = "needs_human" // the script or check failed in production; a human decides
+	provenStatusDisapproved = "disapproved" // an approve did not match this script's proof_id
+)
+
+// provenForkSuffixes name the helper forks, so leftovers of an interrupted
+// apply are recognisable by name as well as by label.
+const (
+	provenForkAgent          = "-pc-a" // fork A: the agent's workshop, its artifacts come out
+	provenForkProof          = "-pc-b" // fork B: the clean fork the script is proven on
+	provenForkRetest         = "-pc-c" // fork C: the promotion's re-test fork
+	provenAgentScriptTimeout = 8 * time.Minute
+	provenScriptTimeout      = 10 * time.Minute
+)
+
+// The promotion marker on production: its content is the proof_id of the
+// script that was promoted. A marker present is what stops a second run.
+const (
+	provenMarkerPath  = "/var/lib/proven-change/marker"
+	provenScriptPath  = "/root/proven-change/change.sh"
+	provenArtifactDir = "/root/change-artifacts"
+)
+
+// proofID is the first 12 hex characters of the change script's SHA-256:
+// the short, stable handle approve must name.
+func proofID(script string) string {
+	sum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// provenChangeResource proves a machine change on forks before an approved
+// apply may put it on production.
+type provenChangeResource struct{ baseResource }
+
+// provenChangeModel is the resource's state. task, agent_command, check and
+// approve are configuration; script, proof_id, status, the rollback point
+// and the leftover sets are computed. The agent's credentials never enter
+// any of it.
+type provenChangeModel struct {
+	ID              types.String `tfsdk:"id"`
+	MachineID       types.String `tfsdk:"machine_id"`
+	Task            types.String `tfsdk:"task"`
+	AgentCommand    types.String `tfsdk:"agent_command"`
+	Check           types.String `tfsdk:"check"`
+	Approve         types.String `tfsdk:"approve"`
+	Script          types.String `tfsdk:"script"`
+	ProofID         types.String `tfsdk:"proof_id"`
+	Status          types.String `tfsdk:"status"`
+	RollbackPointID types.String `tfsdk:"rollback_point_id"`
+	LeftoverForks   types.Set    `tfsdk:"leftover_forks"`
+	LeftoverDisks   types.Set    `tfsdk:"leftover_disks"`
+	LeftoverPoints  types.Set    `tfsdk:"leftover_points"`
+	Name            types.String `tfsdk:"name"`
+	Labels          types.Map    `tfsdk:"labels"`
+	Tags            types.List   `tfsdk:"tags"`
+}
+
+func NewProvenChangeResource() resource.Resource { return &provenChangeResource{} }
+
+func (r *provenChangeResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_proven_change"
+}
+
+func (r *provenChangeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
+	resp.Schema = schema.Schema{
+		Description: "A change proven before it is promoted: an agent works out a change script on a fork of " +
+			"the target machine, the script is re-run and checked on a clean fork of the same point, and only " +
+			"an approve naming the script's proof_id applies it to production. The agent's credentials come " +
+			"from the provider's environment and never enter the state; the check runs read-only.",
+		Attributes: mergeAttrs(describedAttrs(), map[string]schema.Attribute{
+			"id": idAttr(),
+			"name": schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+				Description: "Base of the helper machines' and points' names; the cluster assigns one when not given. The helper names build on it: base + '-pc-a', '-pc-b', '-pc-c' and the points' suffixes.",
+			},
+			"labels": schema.MapAttribute{
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				Validators:  []validator.Map{nonNullStringElements{}},
+				PlanModifiers: []planmodifier.Map{
+					mapplanmodifier.UseStateForUnknown(),
+				},
+				Description: "Labels for the helper machines, disks and points, on top of the provider's own proven-change marker (a proven-change key here is overwritten by the marker).",
+			},
+			"tags": schema.ListAttribute{
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				Validators:  []validator.List{nonNullStringElements{}},
+				PlanModifiers: []planmodifier.List{
+					listplanmodifier.UseStateForUnknown(),
+				},
+				Description: "Tags for the helper machines, disks and points.",
+			},
+			"machine_id": schema.StringAttribute{
+				Required:      true,
+				Validators:    []validator.String{nonEmptyString{hint: "ID of the machine the change is proven against"}},
+				PlanModifiers: replace,
+				Description:   "Machine whose change this resource proves and applies. Forks are cut from it; nothing on it changes until an approved promotion.",
+			},
+			"task": schema.StringAttribute{
+				Required:      true,
+				Validators:    []validator.String{nonEmptyString{hint: "what the agent should accomplish"}},
+				PlanModifiers: replace,
+				Description:   "The change task, given to the agent on stdin. Describe the wanted end state, in the language of the check.",
+			},
+			"agent_command": schema.StringAttribute{
+				Required:      true,
+				Validators:    []validator.String{nonEmptyString{hint: "how the provider starts the agent"}},
+				PlanModifiers: replace,
+				Description:   "The command the provider runs on fork A through sh -c, with the task on stdin followed by the agent's credentials (the LLM key and the SSH key, on their own lines after a credentials marker). It must write the change script to /root/change-artifacts/change.sh and exit 0.",
+			},
+			"check": schema.StringAttribute{
+				Required:      true,
+				Validators:    []validator.String{nonEmptyString{hint: "how the provider tells the wanted end state from a careless change"}},
+				PlanModifiers: replace,
+				Description:   "The check, run through sh -c after the change script on every fork and in production. It must be read-only, exit 0 when the machine holds the wanted end state, and say on stdout what is wrong when it does not.",
+			},
+			"approve": schema.StringAttribute{
+				Optional:    true,
+				Validators:  []validator.String{provenApproveFormat{}},
+				Description: "The proof_id of the script to promote, copied from this resource's state once it reports status proven. Empty means not yet approved. Any value other than the current script's proof_id is refused and marks the resource disapproved; every change other than approve replaces the resource.",
+			},
+			"script": schema.StringAttribute{
+				Computed:    true,
+				Description: "The change script exactly as it ran on the clean fork and in production, the thing a human reads before approving. Null until one is proven.",
+			},
+			"proof_id": schema.StringAttribute{
+				Computed:    true,
+				Description: "The first 12 characters of the script's SHA-256: the value approve must name, and what the promotion marker on production holds. Null until a script is proven.",
+			},
+			"status": schema.StringAttribute{
+				Computed: true,
+				Validators: []validator.String{oneOfString{
+					provenStatusProven, provenStatusPromoted,
+					provenStatusNeedsHuman, provenStatusDisapproved,
+				}},
+				Description: "proven once the script ran clean on the forks, promoted once an approved apply ran it on production, needs_human when it or the check failed in production (no rollback is performed), disapproved when an approve did not match the proof_id.",
+			},
+			"rollback_point_id": schema.StringAttribute{
+				Computed:    true,
+				Description: "The point captured from production at the promotion, kept until destroy: what a human rolls back to with virtax_point when the change must leave. The provider never rolls back by itself.",
+			},
+			"leftover_forks": schema.SetAttribute{
+				ElementType: types.StringType,
+				Computed:    true,
+				Description: "Helper fork machines a failed removal left behind, retried by the next apply or destroy. Usually empty; a non-empty set means something on the cluster could not be removed — the machines also carry the label proven-change=fork.",
+			},
+			"leftover_disks": schema.SetAttribute{
+				ElementType: types.StringType,
+				Computed:    true,
+				Description: "The helper forks' copied boot disks a failed removal left behind — a disk with no fork left is removed too — retried by the next apply or destroy.",
+			},
+			"leftover_points": schema.SetAttribute{
+				ElementType: types.StringType,
+				Computed:    true,
+				Description: "Captured points a failed removal left behind, retried by the next apply or destroy. They carry the label proven-change=rollback.",
+			},
+		}),
+	}
+}
+
+// provenApproveFormat keeps approve to empty or a proof_id shape, so a
+// pasted script or digest fails at plan, not as a refusal later.
+type provenApproveFormat struct{}
+
+func (provenApproveFormat) Description(_ context.Context) string {
+	return "must be empty or a proof_id: 12 lowercase hex characters"
+}
+
+func (v provenApproveFormat) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v provenApproveFormat) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if value == "" || provenProofIDRe.MatchString(value) {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Invalid approve value",
+		"approve must be empty or the proof_id of the proven script (12 lowercase hex characters, read it "+
+			"from this resource's state), not the script itself or its whole digest.")
+}
+
+var provenProofIDRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+func (r *provenChangeResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
+}
+
+// provenPrivate is the resource's cleanup record, kept in the state's
+// leftover_* sets: the ids of the helper machines, disks and points a
+// failed removal left behind, retried by the next apply or destroy. Only
+// ids go here, never output or credentials.
+type provenPrivate struct {
+	ForkIDs  []string
+	DiskIDs  []string
+	PointIDs []string
+}
+
+// The agent's credential environment variables. The values come from the
+// provider's own process environment at apply time; the resource passes
+// them to the agent on its stdin and holds nothing in the state.
+const (
+	agentLLMKeyEnv = "VIRTAX_AGENT_LLM_KEY"
+	agentSSHKeyEnv = "VIRTAX_AGENT_SSH_KEY"
+)
+
+// agentKeys reads the agent's credentials from the provider's own process
+// environment. They travel to the agent on stdin, are held in memory for
+// the apply's length, and never reach the state, the cluster, or the
+// machine's disk through this resource.
+func agentKeys() (llm, ssh string) {
+	return os.Getenv(agentLLMKeyEnv), os.Getenv(agentSSHKeyEnv)
+}
+
+// provenAgentStdin is what the agent receives on its standard input: the
+// task first, then a blank line, then the credentials on their own lines.
+// An agent that echoes its stdin cannot leak the key into the artifacts
+// without this resource seeing it.
+func provenAgentStdin(task, llmKey, sshKey string) string {
+	var b strings.Builder
+	b.WriteString(task)
+	if !strings.HasSuffix(task, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString("\n--- credentials (do not write these anywhere) ---\n")
+	b.WriteString(agentLLMKeyEnv + "=" + llmKey + "\n")
+	if sshKey != "" {
+		b.WriteString(agentSSHKeyEnv + "=" + sshKey + "\n")
+	}
+	return b.String()
+}
+
+// The scripts the resource runs on forks and in production. Each travels to
+// the machine on stdin of one exec and runs through sh -c, so nothing in
+// the configuration can inject into the runner.
+
+// provenAgentDriver wraps agent_command on fork A: the artifacts directory
+// made, the command run, then the artifacts dumped base64 on stdout for the
+// provider to split out. Whatever the agent prints on stderr travels with
+// the exec error path, not into the artifacts.
+func provenAgentDriver(agentCommand string) string {
+	return "mkdir -p " + provenArtifactDir + "\n" +
+		"cd " + provenArtifactDir + "\n" +
+		"set -e\n" +
+		agentCommand + "\n" +
+		"set +e\n" +
+		"for f in change.sh verify.txt; do\n" +
+		"  if [ -f \"$f\" ]; then\n" +
+		"    printf '===ARTIFACT:%s===\\n' \"$f\"\n" +
+		"    base64 < \"$f\"\n" +
+		"  fi\n" +
+		"done\n" +
+		"printf '===ARTIFACT-END===\\n'\n"
+}
+
+// provenRunnerScript is what fork B, fork C and production run: the change
+// script once, then the check. The verdict is the exit code; the last line
+// of output is the reason. No stamp is checked or written here: a stamp on
+// the machine's disk would leak into every fork taken of it and refuse the
+// next change's proof. The double-run guards live in the provider (the
+// marker read before a promotion) and the completion stamp is written by
+// the provider after a production run passes.
+func provenRunnerScript(check string) string {
+	return "set -e\n" +
+		"mkdir -p \"$(dirname " + provenScriptPath + ")\"\n" +
+		"if [ ! -f " + provenScriptPath + " ]; then\n" +
+		"  echo 'PROVEN:FAIL no change script at " + provenScriptPath + "'\n" +
+		"  exit 3\n" +
+		"fi\n" +
+		"sh " + provenScriptPath + "\n" +
+		"sh -c " + shQuote(check) + "\n" +
+		"echo 'PROVEN:OK'\n"
+}
+
+// shQuote quotes s for one shell word, so a check with quotes, dollars or
+// newlines cannot break out of the runner.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+// provenNameBase is the base helper names build on when the configuration
+// left the name out: a suffix alone would name a machine "-pc-a".
+const provenNameBase = "proven-change"
+
+// provenForkName is a helper's name: the resource's name (the default base
+// when the configuration omitted it) cut to leave room, plus the suffix.
+func provenForkName(name, suffix string) string {
+	base := name
+	if base == "" {
+		base = provenNameBase
+	}
+	if len(base) > 40-len(suffix) {
+		base = base[:40-len(suffix)]
+	}
+	return base + suffix
+}
+
+// provenForkLabels mark every machine and disk the resource makes: the
+// proven-change=fork marker plus the configuration's labels and tags, so
+// leftovers are findable by what the configuration asked for too.
+func provenForkLabels(labels map[string]string, tags []string) (map[string]string, []string) {
+	return provenMergedLabels(labels, tags, "fork")
+}
+
+// provenPointLabels mark the points the resource captures: the
+// proven-change=rollback marker plus the configuration's labels and tags.
+func provenPointLabels(labels map[string]string, tags []string) (map[string]string, []string) {
+	return provenMergedLabels(labels, tags, "rollback")
+}
+
+// provenMergedLabels merges the configuration's labels and tags with the
+// marker label; the marker wins on a conflict.
+func provenMergedLabels(labels map[string]string, tags []string, role string) (map[string]string, []string) {
+	out := make(map[string]string, len(labels)+1)
+	for k, v := range labels {
+		out[k] = v
+	}
+	out["proven-change"] = role
+	if tags == nil {
+		tags = []string{}
+	}
+	return out, tags
+}
+
+// provenDescribed builds one Described carrying the name, the merged labels
+// and the tags. Empty collections go over the wire as absent, not as an
+// empty replace: the helpers are fresh objects and carry nothing to clear.
+func provenDescribed(name string, labels map[string]string, tags []string) client.Described {
+	if len(labels) == 0 {
+		labels = nil
+	}
+	if len(tags) == 0 {
+		tags = nil
+	}
+	return client.Described{Name: &name, Labels: labels, Tags: tags}
+}
+
+// capturePoint captures one point of the production machine, recorded in
+// the cleanup record the moment its id is known.
+func (r *provenChangeResource) capturePoint(ctx context.Context, machineID, name string, record *provenPrivate, described func() client.Described) (string, error) {
+	p, err := r.client.CapturePoint(ctx, machineID, described())
+	if err != nil {
+		return "", fmt.Errorf("capture point %s of %s: %w", name, machineID, err)
+	}
+	if p == nil || p.ID == "" {
+		return "", fmt.Errorf("capture point %s of %s: the cluster returned no point", name, machineID)
+	}
+	record.PointIDs = append(record.PointIDs, p.ID)
+	return p.ID, nil
+}
+
+// forkFromPoint makes one helper fork: a copy of the point's boot disk and
+// a machine on it, waited until running. Both ids are recorded at once.
+func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name string, record *provenPrivate, described func() client.Described) (*client.Machine, string, error) {
+	point, err := r.client.GetPoint(ctx, pointID)
+	if err != nil {
+		return nil, "", fmt.Errorf("read point %s: %w", pointID, err)
+	}
+	boot, ok := point.Disks["boot"]
+	if !ok || boot == "" {
+		return nil, "", fmt.Errorf("point %s holds no boot disk to fork from", pointID)
+	}
+	desc := described()
+	disk, err := r.client.CreateDisk(ctx, client.DiskSource{CopyOf: boot}, desc)
+	if err != nil {
+		return nil, "", fmt.Errorf("copy the boot disk for fork %s: %w", name, err)
+	}
+	record.DiskIDs = append(record.DiskIDs, disk.ID)
+	m, err := r.client.CreateMachine(ctx, client.MachineSpec{
+		Start:     client.MachineStart{PointID: pointID, DiskID: disk.ID},
+		Described: desc,
+	}, true)
+	if err != nil {
+		return nil, disk.ID, fmt.Errorf("fork %s from point %s: %w", name, pointID, err)
+	}
+	record.ForkIDs = append(record.ForkIDs, m.ID)
+	return m, disk.ID, nil
+}
+
+// removeFork stops and removes one fork machine (its copied boot disk goes
+// separately, with the record's other disks).
+func (r *provenChangeResource) removeFork(ctx context.Context, machineID string) error {
+	if machineID == "" {
+		return nil
+	}
+	if m, err := r.client.GetMachine(ctx, machineID); err == nil && m.Phase != "stopped" && m.Phase != "hibernated" {
+		if _, err := r.client.StopMachine(ctx, machineID, true); err != nil && !gone(err) {
+			return fmt.Errorf("stop fork %s: %w", machineID, err)
+		}
+	}
+	if err := r.client.RemoveMachine(ctx, machineID); err != nil && !gone(err) {
+		return fmt.Errorf("remove fork %s: %w", machineID, err)
+	}
+	return nil
+}
+
+// removeDisk removes one of the record's disks.
+func (r *provenChangeResource) removeDisk(ctx context.Context, diskID string) error {
+	if diskID == "" {
+		return nil
+	}
+	if err := r.client.RemoveDisk(ctx, diskID); err != nil && !gone(err) {
+		return fmt.Errorf("remove fork disk %s: %w", diskID, err)
+	}
+	return nil
+}
+
+// removePoint removes one captured point.
+func (r *provenChangeResource) removePoint(ctx context.Context, pointID string) error {
+	if pointID == "" {
+		return nil
+	}
+	if err := r.client.RemovePoint(ctx, pointID); err != nil && !gone(err) {
+		return fmt.Errorf("remove point %s: %w", pointID, err)
+	}
+	return nil
+}
+
+// cleanupRemoves removes every id the record names, blanking the ones it
+// removed and keeping the ones it could not: the next apply or destroy
+// retries them. cleanupCtx is the context the removals run under — a
+// detached one, so a cancelled apply still cleans up. Forks go first, then
+// disks, then points, with no pairing between the fork and disk lists: the
+// set state they come from is unordered, so an index pairing could remove
+// the boot disk of a fork that is still running while another fork's disk
+// outlives it. A leftover disk without its fork (or without any fork) is
+// removed here too, never orphaned forever.
+func (r *provenChangeResource) cleanupRemoves(ctx context.Context, record *provenPrivate) error {
+	var first error
+	note := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	for i := len(record.ForkIDs) - 1; i >= 0; i-- {
+		if err := r.removeFork(ctx, record.ForkIDs[i]); err != nil {
+			note(err)
+			continue
+		}
+		record.ForkIDs[i] = ""
+	}
+	for i := len(record.DiskIDs) - 1; i >= 0; i-- {
+		if err := r.removeDisk(ctx, record.DiskIDs[i]); err != nil {
+			note(err)
+			continue
+		}
+		record.DiskIDs[i] = ""
+	}
+	for i := range record.PointIDs {
+		if err := r.removePoint(ctx, record.PointIDs[i]); err != nil {
+			note(err)
+			continue
+		}
+		record.PointIDs[i] = ""
+	}
+	record.ForkIDs = compactIDs(record.ForkIDs)
+	record.DiskIDs = compactIDs(record.DiskIDs)
+	record.PointIDs = compactIDs(record.PointIDs)
+	return first
+}
+
+// cleanupContext is the context cleanup runs under: the apply's values
+// without its cancellation, so Ctrl+C or a failed apply still removes the
+// forks it made. It inherits nothing else of the request.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+}
+
+// compactIDs drops empty ids from a list.
+func compactIDs(ids []string) []string {
+	out := ids[:0]
+	for _, id := range ids {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// setOfStrings builds a set attribute from a list of ids (an empty set when
+// the list is empty).
+func setOfStrings(ctx context.Context, ids []string, diags *diag.Diagnostics) types.Set {
+	if len(ids) == 0 {
+		return types.SetNull(types.StringType)
+	}
+	s, d := types.SetValueFrom(ctx, types.StringType, ids)
+	diags.Append(d...)
+	return s
+}
+
+// stringsOfSet reads a set attribute's strings out (empty when null).
+func stringsOfSet(ctx context.Context, s types.Set, diags *diag.Diagnostics) []string {
+	if s.IsNull() || s.IsUnknown() {
+		return nil
+	}
+	var out []string
+	d := s.ElementsAs(ctx, &out, false)
+	diags.Append(d...)
+	return out
+}
+
+// extractArtifacts splits the artifact dump out of fork A's output.
+func extractArtifacts(out string) (change, verify string, ok bool) {
+	change, ok = artifactOf(out, "change.sh")
+	if !ok {
+		return "", "", false
+	}
+	verify, _ = artifactOf(out, "verify.txt")
+	return change, verify, true
+}
+
+// artifactOf pulls one file's base64 out of the artifact dump: the bytes
+// between this file's sentinel and the next (another file's, or the dump's
+// end marker).
+func artifactOf(out, name string) (string, bool) {
+	_, after, found := strings.Cut(out, "===ARTIFACT:"+name+"===\n")
+	if !found {
+		return "", false
+	}
+	end := strings.Index(after, "===ARTIFACT:")
+	endDash := strings.Index(after, "===ARTIFACT-END===")
+	if endDash >= 0 && (end < 0 || endDash < end) {
+		end = endDash
+	}
+	if end < 0 {
+		return "", false
+	}
+	b64 := after[:end]
+	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(b64), ""))
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// carriesKey reports whether s holds an agent credential: such a script or
+// output is refused before it can reach production or the state.
+func carriesKey(s, llmKey, sshKey string) bool {
+	return (llmKey != "" && strings.Contains(s, llmKey)) ||
+		(sshKey != "" && strings.Contains(s, sshKey))
+}
+
+// writeMachineFile puts one file on a machine through exec stdin.
+func writeMachineFile(ctx context.Context, c client.Client, machineID, path, content string) error {
+	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
+		"mkdir -p \"$(dirname \"" + path + "\")\" && cat > \"" + path + "\""}, []byte(content), time.Minute)
+	if err != nil {
+		return fmt.Errorf("write %s on %s: %w", path, machineID, err)
+	}
+	if !res.Ok() {
+		return fmt.Errorf("write %s on %s: exited %d: %s", path, machineID, res.ExitCode, res.Tail("stderr", 400))
+	}
+	return nil
+}
+
+// readMarker reads the promotion marker's payload from production ("" when
+// none is there).
+func readMarker(ctx context.Context, c client.Client, machineID string) (string, error) {
+	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
+		"cat " + provenMarkerPath + " 2>/dev/null || true"}, nil, time.Minute)
+	if err != nil {
+		return "", fmt.Errorf("read the promotion marker on %s: %w", machineID, err)
+	}
+	if !res.Ok() {
+		return "", fmt.Errorf("read the promotion marker on %s: exited %d: %s", machineID, res.ExitCode, res.Tail("stderr", 400))
+	}
+	return strings.TrimSpace(res.Tail("stdout", 64)), nil
+}
+
+// readDoneStamp reports whether the promotion's done stamp sits on
+// production: the provider writes it only after the production run passed,
+// so marker plus stamp is a completed promotion, marker alone a run that
+// never finished.
+func readDoneStamp(ctx context.Context, c client.Client, machineID string) (bool, error) {
+	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
+		"test -f " + provenMarkerPath + ".done && echo yes || true"}, nil, time.Minute)
+	if err != nil {
+		return false, fmt.Errorf("read the promotion's done stamp on %s: %w", machineID, err)
+	}
+	if !res.Ok() {
+		return false, fmt.Errorf("read the promotion's done stamp on %s: exited %d: %s", machineID, res.ExitCode, res.Tail("stderr", 400))
+	}
+	return strings.TrimSpace(res.Tail("stdout", 8)) == "yes", nil
+}
+
+// redactKeys replaces every occurrence of the agent's credentials in s with
+// a marker, so an agent that echoed its stdin (task and keys) and then
+// failed cannot leak the keys through an error's quoted output.
+func redactKeys(s, llmKey, sshKey string) string {
+	if llmKey != "" {
+		s = strings.ReplaceAll(s, llmKey, "[redacted]")
+	}
+	if sshKey != "" {
+		s = strings.ReplaceAll(s, sshKey, "[redacted]")
+	}
+	return s
+}
+
+// agentOutputTail is what a failed agent run quotes in its error, with the
+// agent's credentials redacted: the tail can hold anything the agent or its
+// driver printed, including an echoed stdin that carried the keys.
+func agentOutputTail(res client.ExecResult, llmKey, sshKey string) string {
+	// Redact before truncating, so a key straddling the tail boundary
+	// cannot leave a fragment behind.
+	if t := redactKeys(string(res.Stderr), llmKey, sshKey); t != "" {
+		return ": " + tailString(t, 400)
+	}
+	if t := redactKeys(string(res.Stdout), llmKey, sshKey); t != "" {
+		return ": " + tailString(t, 400)
+	}
+	return ""
+}
+
+func tailString(s string, n int) string {
+	if len(s) > n {
+		return s[len(s)-n:]
+	}
+	return s
+}
+
+// checkOutputTail is the check's own verdict, the last lines it printed.
+func checkOutputTail(res client.ExecResult) string {
+	return firstLine(res.Tail("stdout", 4000))
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
+func (r *provenChangeResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg provenChangeModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The whole flow is only as good as its check: one that cannot tell the
+	// wanted end state from a careless change proves nothing. This is a
+	// shape check, not a content check — the proof is still the fork run.
+	if !cfg.Check.IsNull() && !cfg.Check.IsUnknown() && len(strings.TrimSpace(cfg.Check.ValueString())) < 40 {
+		resp.Diagnostics.AddAttributeError(path.Root("check"), "Check too small to be a proof",
+			"The check is what tells the wanted end state from a careless change, and this one is too small "+
+				"to do that. Write a check that looks at the real thing the task is about — the service's "+
+				"answer, the file's contents, the marker's fields — and says on stdout what is wrong when it is.")
+	}
+}
+
+func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan provenChangeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	record := provenPrivate{}
+	// The configuration's labels and tags reach every helper this apply
+	// makes; the marker label (proven-change=…) joins them per helper kind.
+	cfgLabels := map[string]string{}
+	if !plan.Labels.IsNull() && !plan.Labels.IsUnknown() {
+		d := plan.Labels.ElementsAs(ctx, &cfgLabels, false)
+		if d.HasError() {
+			resp.Diagnostics.Append(d...)
+			return
+		}
+	}
+	cfgTags := []string{}
+	if !plan.Tags.IsNull() && !plan.Tags.IsUnknown() {
+		d := plan.Tags.ElementsAs(ctx, &cfgTags, false)
+		if d.HasError() {
+			resp.Diagnostics.Append(d...)
+			return
+		}
+	}
+	nameBase := plan.Name.ValueString()
+	if nameBase == "" {
+		nameBase = provenNameBase
+	}
+	forkDesc := func() client.Described {
+		labels, tags := provenForkLabels(cfgLabels, cfgTags)
+		return provenDescribed(provenForkName(nameBase, provenForkAgent), labels, tags)
+	}
+	pointDesc := func() client.Described {
+		labels, tags := provenPointLabels(cfgLabels, cfgTags)
+		return provenDescribed(provenForkName(nameBase, "-pc-point"), labels, tags)
+	}
+	// An approve in the create plan cannot do anything: the proof does not
+	// exist yet, so there is no proof_id to match. Refuse it loudly instead
+	// of silently storing it (a silent store also pinned the approve in
+	// state, so no later apply ever saw a change to promote with).
+	if !plan.Approve.IsNull() && !plan.Approve.IsUnknown() && plan.Approve.ValueString() != "" {
+		resp.Diagnostics.AddError("Approve cannot be set on create",
+			"virtax_proven_change must prove a script before anything can be approved: the create apply runs "+
+				"without approve (empty), reads script and proof_id from the resulting state, and only the next "+
+				"apply, with approve set to that proof_id, promotes. Remove approve from this apply and run it again.")
+		return
+	}
+
+	// One capture of production, from which every fork of this apply is cut.
+	// Production itself is never written to in this apply.
+	proofPoint, err := r.capturePoint(ctx, plan.MachineID.ValueString(),
+		provenForkName(nameBase, "-pc-point"), &record, pointDesc)
+	if err != nil {
+		r.failCreate(ctx, resp, plan, record, "Capture point failed", err)
+		return
+	}
+
+	// Fork A: the agent's workshop. The agent gets the task and credentials
+	// on stdin and the driver wraps its command; its artifacts come back on
+	// the exec's stdout.
+	forkA, _, err := r.forkFromPoint(ctx, proofPoint,
+		provenForkName(nameBase, provenForkAgent), &record, forkDesc)
+	if err != nil {
+		r.failCreate(ctx, resp, plan, record, "Fork A failed", err)
+		return
+	}
+	llmKey, sshKey := agentKeys()
+	agentRes, err := r.client.ExecMachine(ctx, forkA.ID, []string{"sh", "-c",
+		provenAgentDriver(plan.AgentCommand.ValueString())},
+		[]byte(provenAgentStdin(plan.Task.ValueString(), llmKey, sshKey)), provenAgentScriptTimeout)
+	if err != nil {
+		r.failCreate(ctx, resp, plan, record, "Agent run failed", err)
+		return
+	}
+	if !agentRes.Ok() {
+		r.failCreate(ctx, resp, plan, record, "Agent run failed",
+			fmt.Errorf("the agent exited %d%s", agentRes.ExitCode, agentOutputTail(agentRes, llmKey, sshKey)))
+		return
+	}
+	change, verify, ok := extractArtifacts(agentRes.Tail("stdout", 4<<20))
+	if !ok {
+		r.failCreate(ctx, resp, plan, record, "Agent produced no change script",
+			fmt.Errorf("no change.sh artifact came back from fork A%s", agentOutputTail(agentRes, llmKey, sshKey)))
+		return
+	}
+	if carriesKey(change, llmKey, sshKey) || (verify != "" && carriesKey(verify, llmKey, sshKey)) {
+		r.failCreate(ctx, resp, plan, record, "Agent leaked a credential",
+			fmt.Errorf("the change script or its verify output carries an agent credential; "+
+				"the script is refused and nothing was proven"))
+		return
+	}
+
+	// Fork B: a clean fork of the same point. The script runs there without
+	// the agent, then the check; that is the proof.
+	forkB, _, err := r.forkFromPoint(ctx, proofPoint,
+		provenForkName(nameBase, provenForkProof), &record, forkDesc)
+	if err != nil {
+		r.failCreate(ctx, resp, plan, record, "Fork B failed", err)
+		return
+	}
+	if err := writeMachineFile(ctx, r.client, forkB.ID, provenScriptPath, change); err != nil {
+		r.failCreate(ctx, resp, plan, record, "Stage the change script failed", err)
+		return
+	}
+	proofRes, err := r.client.ExecMachine(ctx, forkB.ID, []string{"sh", "-c",
+		provenRunnerScript(plan.Check.ValueString())}, nil, provenScriptTimeout)
+	if err != nil {
+		r.failCreate(ctx, resp, plan, record, "Proof run failed", err)
+		return
+	}
+	if !proofRes.Ok() {
+		r.failCreate(ctx, resp, plan, record, "Proof run failed",
+			fmt.Errorf("the change script or its check failed on the clean fork: %s%s",
+				checkOutputTail(proofRes), verifyNote(verify)))
+		return
+	}
+
+	// Proven. Forks A and B and the proof point go away; the promotion
+	// captures its own from production.
+	cleanupCtx, cancel := cleanupContext(ctx)
+	cleanup := r.cleanupRemoves(cleanupCtx, &record)
+	cancel()
+	if cleanup != nil {
+		resp.Diagnostics.AddWarning("Fork cleanup incomplete",
+			"The change is proven, but removing the helper machines failed; the next apply or destroy retries: "+cleanup.Error())
+	}
+
+	model := plan
+	model.ID = types.StringValue("pcv-" + proofID(change))
+	model.Script = types.StringValue(change)
+	model.ProofID = types.StringValue(proofID(change))
+	model.Status = types.StringValue(provenStatusProven)
+	model.RollbackPointID = types.StringNull()
+	model.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
+	model.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
+	model.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+	// The described attributes stay what the plan asked for: the helper
+	// machines and points carry them on the cluster, but the change itself
+	// is no cluster object to read them back from. An unknown (not
+	// configured) value becomes the empty collection, exactly what the
+	// cluster would report for none.
+	if plan.Labels.IsUnknown() {
+		model.Labels = labelsValue(ctx, nil)
+	}
+	if plan.Tags.IsUnknown() {
+		model.Tags = listValue(nil)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+}
+
+// failCreate is Create's error path: cleanup runs detached from the
+// request's context. When the cleanup removed everything, the state stays
+// empty — the create retries whole and nothing of the proof survives. When
+// it could not, the leftovers' ids are written into the state's leftover_*
+// sets (the state goes out tainted): an id only the warning named would be
+// lost, and the label hunt is a last resort, not the plan. Either way the
+// error is reported.
+func (r *provenChangeResource) failCreate(ctx context.Context, resp *resource.CreateResponse, plan provenChangeModel, record provenPrivate, summary string, err error) {
+	cleanupCtx, cancel := cleanupContext(ctx)
+	cleanup := r.cleanupRemoves(cleanupCtx, &record)
+	cancel()
+	if cleanup != nil {
+		out := plan
+		out.ID = types.StringNull()
+		out.Script = types.StringNull()
+		out.ProofID = types.StringNull()
+		out.Status = types.StringNull()
+		out.RollbackPointID = types.StringNull()
+		out.Approve = types.StringValue("")
+		out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
+		out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
+		out.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+		resp.Diagnostics.AddWarning("Cleanup incomplete",
+			"The helper machines, disks or points of the failed proof could not all be removed; their ids are in "+
+				"this state's leftover_forks, leftover_disks and leftover_points sets and the next apply or destroy "+
+				"retries them (they also carry the labels proven-change=fork and proven-change=rollback): "+
+				cleanup.Error())
+	}
+	resp.Diagnostics.AddError(summary, err.Error())
+}
+
+func verifyNote(verify string) string {
+	if verify == "" {
+		return ""
+	}
+	return " (the agent's verify output: " + firstLine(verify) + ")"
+}
+
+func (r *provenChangeResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state provenChangeModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The change lives in this state and in the marker the promotion wrote
+	// on production; the cluster holds no object of its own. The one thing a
+	// read learns is whether the production machine is still there: gone
+	// means the change can neither be promoted nor rolled back, and the
+	// resource leaves state so Terraform plans a fresh capture.
+	if _, err := r.client.GetMachine(ctx, state.MachineID.ValueString()); gone(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+}
+
+func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state provenChangeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Only approve ever reaches Update. A promotion needs a proven script
+	// and an approve that names its proof_id. A disapproved resource holds
+	// its proof too: the wrong approve only marked the refusal, and the
+	// matching approve after it must promote — a typo must not force a
+	// replace and a full re-proof. A promoted resource may have its approve
+	// re-asserted (it was cleared and set again): the marker check below
+	// answers that no-op, not this gate.
+	approve := plan.Approve.ValueString()
+	if approve == "" {
+		// The approve was taken away again: the proof stays, the gate clears.
+		// This is a no-op whatever the status is — a promoted change keeps
+		// its status, its marker and its rollback point.
+		out := state
+		out.Approve = types.StringValue("")
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+		return
+	}
+	switch status := state.Status.ValueString(); status {
+	case provenStatusProven, provenStatusDisapproved, provenStatusPromoted:
+		// The approve can act on all three: prove-and-promote, recover from
+		// a refused approve, or re-assert a promotion already done.
+	default:
+		resp.Diagnostics.AddError("Promotion refused",
+			fmt.Sprintf("status is %q, not %q: there is no proven script to promote. Capture the change "+
+				"again (apply the create) and approve the new proof_id.",
+				status, provenStatusProven))
+		return
+	}
+	if approve != state.ProofID.ValueString() {
+		// The wrong proof: refuse and mark the resource disapproved, every
+		// computed value kept. A correct approve after still promotes.
+		out := state
+		out.Approve = types.StringValue(approve)
+		out.Status = types.StringValue(provenStatusDisapproved)
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+		resp.Diagnostics.AddError("Approve refused",
+			fmt.Sprintf("approve names proof %q but the proven script's proof_id is %q: the script in state "+
+				"is not what the approve decided on. Read script from the state, decide, and approve its "+
+				"proof_id.", approve, state.ProofID.ValueString()))
+		return
+	}
+
+	// The previous apply's leftovers go first: their ids are read out of the
+	// state's leftover_* sets and removed here. The rollback point is NOT
+	// among them yet: a promoted retry below must keep it (it is the change's
+	// way out), so it only joins the record when a fresh capture replaces it.
+	record := provenPrivate{
+		ForkIDs:  stringsOfSet(ctx, state.LeftoverForks, &resp.Diagnostics),
+		DiskIDs:  stringsOfSet(ctx, state.LeftoverDisks, &resp.Diagnostics),
+		PointIDs: stringsOfSet(ctx, state.LeftoverPoints, &resp.Diagnostics),
+	}
+	if state.Status.ValueString() != provenStatusPromoted && !state.RollbackPointID.IsNull() {
+		// A retry after needs_human or a failed fork C holds an earlier
+		// rollback point in state; the fresh capture below replaces it, so
+		// the old one goes with the rest.
+		record.PointIDs = append(record.PointIDs, state.RollbackPointID.ValueString())
+	}
+	if err := r.cleanupStale(ctx, &record); err != nil {
+		resp.Diagnostics.AddWarning("Stale helper cleanup incomplete", err.Error())
+	}
+
+	// A marker on production says another change ran here. This script's own
+	// marker with a .done stamp means the run completed: nothing runs twice.
+	// The check reads the machine, not the status: an approve re-asserted on
+	// a promoted resource (cleared, then set again) lands here too and is
+	// answered the same no-op.
+	existing, err := readMarker(ctx, r.client, state.MachineID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Read promotion marker failed", err.Error())
+		return
+	}
+	// The stamp read comes after the marker read, so a marker-less machine
+	// never pays for the second exec.
+	done := false
+	if existing != "" {
+		var derr error
+		done, derr = readDoneStamp(ctx, r.client, state.MachineID.ValueString())
+		if derr != nil {
+			resp.Diagnostics.AddError("Read promotion marker failed", derr.Error())
+			return
+		}
+	}
+	out := state
+	out.Approve = types.StringValue(approve)
+	out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
+	out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
+	out.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+	if existing == state.ProofID.ValueString() && done {
+		// The promotion already stands: keep the status the state reports
+		// (promoted, or proven when the state somehow lagged) and everything
+		// else — the marker and the rollback point stay.
+		out.Status = types.StringValue(provenStatusPromoted)
+		if state.RollbackPointID.IsNull() {
+			out.RollbackPointID = types.StringNull()
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+		resp.Diagnostics.AddWarning("Already promoted",
+			"Production already holds this script's completed promotion marker; the script was not run again.")
+		return
+	}
+	if existing != "" {
+		// This script's marker without the stamp: the run never completed —
+		// retry below. Another script's marker: refused.
+		if existing != state.ProofID.ValueString() {
+			resp.Diagnostics.AddError("Promotion refused",
+				fmt.Sprintf("production holds the promotion marker %q of another change; remove that marker "+
+					"(or that change's resource) before promoting this one.", existing))
+			return
+		}
+		resp.Diagnostics.AddWarning("Retrying an unfinished promotion",
+			"Production holds this script's marker but no completed-run stamp; the promotion runs again.")
+	}
+
+	// The configuration's labels and tags reach the helpers this apply
+	// makes (the rollback point and fork C), as in Create.
+	cfgLabels := map[string]string{}
+	if !plan.Labels.IsNull() && !plan.Labels.IsUnknown() {
+		d := plan.Labels.ElementsAs(ctx, &cfgLabels, false)
+		if d.HasError() {
+			resp.Diagnostics.Append(d...)
+			return
+		}
+	}
+	cfgTags := []string{}
+	if !plan.Tags.IsNull() && !plan.Tags.IsUnknown() {
+		d := plan.Tags.ElementsAs(ctx, &cfgTags, false)
+		if d.HasError() {
+			resp.Diagnostics.Append(d...)
+			return
+		}
+	}
+	nameBase := state.Name.ValueString()
+	if nameBase == "" {
+		nameBase = provenNameBase
+	}
+	forkDesc := func() client.Described {
+		labels, tags := provenForkLabels(cfgLabels, cfgTags)
+		return provenDescribed(provenForkName(nameBase, provenForkRetest), labels, tags)
+	}
+	pointDesc := func() client.Described {
+		labels, tags := provenPointLabels(cfgLabels, cfgTags)
+		return provenDescribed(provenForkName(nameBase, "-pc-rollback"), labels, tags)
+	}
+
+	// The rollback point: production as it is now, kept until destroy.
+	// The record (which already went through cleanupStale) carries any id
+	// cleanup could not remove; the new capture joins it the moment its id
+	// is known, so no path orphans it.
+	rollback, err := r.capturePoint(ctx, state.MachineID.ValueString(),
+		provenForkName(nameBase, "-pc-rollback"), &record, pointDesc)
+	if err != nil {
+		resp.Diagnostics.AddError("Capture rollback point failed", err.Error())
+		return
+	}
+	out.RollbackPointID = types.StringValue(rollback)
+	// From here, every failure path keeps the rollback point in state.
+	writeState := func() {
+		out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
+		out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
+		out.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
+	}
+
+	// Fork C: one more clean fork of the new capture; the script runs there
+	// unchanged, and the check must pass, before production is touched. Its
+	// disk joins the record like every other helper disk and goes with the
+	// record's removals, not with the fork's.
+	forkC, _, err := r.forkFromPoint(ctx, rollback,
+		provenForkName(nameBase, provenForkRetest), &record, forkDesc)
+	if err != nil {
+		out.Status = types.StringValue(provenStatusProven)
+		writeState()
+		resp.Diagnostics.AddError("Fork C failed", err.Error())
+		return
+	}
+	failC := func(summary string, err error) {
+		cleanupCtx, cancel := cleanupContext(ctx)
+		cleanup := r.removeFork(cleanupCtx, forkC.ID)
+		cancel()
+		if cleanup != nil {
+			// Fork C stayed: its ids remain in the record (it was recorded
+			// there the moment it was created) and go back to the state.
+			resp.Diagnostics.AddWarning("Fork C cleanup incomplete", cleanup.Error())
+		} else {
+			record.ForkIDs = compactIDs(record.ForkIDs)
+		}
+		out.Status = types.StringValue(provenStatusProven)
+		writeState()
+		resp.Diagnostics.AddError(summary, err.Error())
+	}
+	if err := writeMachineFile(ctx, r.client, forkC.ID, provenScriptPath, state.Script.ValueString()); err != nil {
+		failC("Stage the change script failed", err)
+		return
+	}
+	retestRes, err := r.client.ExecMachine(ctx, forkC.ID, []string{"sh", "-c",
+		provenRunnerScript(state.Check.ValueString())}, nil, provenScriptTimeout)
+	if err != nil {
+		failC("Re-test run failed", err)
+		return
+	}
+	if !retestRes.Ok() {
+		failC("Re-test run failed",
+			fmt.Errorf("the change script or its check failed on the re-test fork: %s", checkOutputTail(retestRes)))
+		return
+	}
+
+	// The re-test held. Fork C goes before production is touched.
+	cleanupCtx, cancel := cleanupContext(ctx)
+	cleanup := r.removeFork(cleanupCtx, forkC.ID)
+	cancel()
+	if cleanup != nil {
+		// The removal failed: the fork's ids stay in the record (and in the
+		// state at the end), the next apply or destroy retries them.
+		resp.Diagnostics.AddWarning("Fork C cleanup incomplete",
+			"The re-test fork could not be removed; the next apply or destroy retries: "+cleanup.Error())
+	} else {
+		record.ForkIDs = compactIDs(record.ForkIDs)
+	}
+
+	// Production: the script goes first, then the marker — a script that
+	// dies halfway cannot run twice — then script and check run. A failure
+	// here is needs_human with the rollback point in state; no rollback is
+	// performed. The stamp is written only after the run passed, so a
+	// marker with no stamp is a run that never completed, and the next
+	// apply may try again.
+	if err := writeMachineFile(ctx, r.client, state.MachineID.ValueString(), provenScriptPath, state.Script.ValueString()); err != nil {
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState()
+		resp.Diagnostics.AddError("Stage the change script on production failed", err.Error()+
+			" — production holds no marker and no script; inspect it, then apply again to retry.")
+		return
+	}
+	if err := writeMachineFile(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath, state.ProofID.ValueString()); err != nil {
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState()
+		resp.Diagnostics.AddError("Write promotion marker failed", err.Error()+
+			" — the machine may hold the script but no marker; inspect it before another promotion.")
+		return
+	}
+	runRes, err := r.client.ExecMachine(ctx, state.MachineID.ValueString(),
+		[]string{"sh", "-c", provenRunnerScript(state.Check.ValueString())}, nil, provenScriptTimeout)
+	if err != nil {
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState()
+		resp.Diagnostics.AddError("Change script on production failed", err.Error()+
+			" — production may hold a half-applied change; the rollback point is in rollback_point_id and no rollback was performed.")
+		return
+	}
+	if !runRes.Ok() {
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState()
+		resp.Diagnostics.AddError("Change script or check on production failed",
+			fmt.Sprintf("the change script or its check failed in production: %s — the rollback point is "+
+				"in rollback_point_id; no rollback was performed.", checkOutputTail(runRes)))
+		return
+	}
+	// The run passed: the completion stamp. Written after, so the marker
+	// alone never claims a completed promotion.
+	if err := writeMachineFile(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done", "done"); err != nil {
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState()
+		resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
+			" — the change ran clean but the run's completion is not stamped; inspect the machine before another promotion.")
+		return
+	}
+	out.Status = types.StringValue(provenStatusPromoted)
+	writeState()
+}
+
+// cleanupStale removes the leftovers of earlier applies the state's
+// leftover_* sets named (a failed removal leaves them tainted there), and
+// keeps what it could not remove in the record.
+func (r *provenChangeResource) cleanupStale(ctx context.Context, record *provenPrivate) error {
+	if len(record.ForkIDs) == 0 && len(record.DiskIDs) == 0 && len(record.PointIDs) == 0 {
+		return nil
+	}
+	cleanupCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+	return r.cleanupRemoves(cleanupCtx, record)
+}
+
+func (r *provenChangeResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state provenChangeModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Destroy removes the helper leftovers (the state's leftover_* sets) and
+	// the rollback point. Production is not rolled back: the change stays.
+	record := provenPrivate{
+		ForkIDs:  stringsOfSet(ctx, state.LeftoverForks, &resp.Diagnostics),
+		DiskIDs:  stringsOfSet(ctx, state.LeftoverDisks, &resp.Diagnostics),
+		PointIDs: stringsOfSet(ctx, state.LeftoverPoints, &resp.Diagnostics),
+	}
+	// The rollback point is not in the leftover sets; destroy removes it
+	// with the rest.
+	if !state.RollbackPointID.IsNull() {
+		record.PointIDs = append(record.PointIDs, state.RollbackPointID.ValueString())
+	}
+	cleanupCtx, cancel := cleanupContext(ctx)
+	cleanup := r.cleanupRemoves(cleanupCtx, &record)
+	cancel()
+	if cleanup != nil {
+		resp.Diagnostics.AddError("Destroy cleanup incomplete", cleanup.Error()+
+			" — the remaining machines or points carry the labels proven-change=fork or proven-change=rollback; remove them with virtax_machine and virtax_point.")
+	}
+}
+
+// ImportState is not supported: the proof lives in this resource's state,
+// and an import cannot re-derive it from the cluster.
+func (r *provenChangeResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resp.Diagnostics.AddError("virtax_proven_change cannot be imported",
+		"The change's script, proof_id and status live in this resource's state and cannot be re-derived "+
+			"from the cluster. Apply a new capture instead.")
+}

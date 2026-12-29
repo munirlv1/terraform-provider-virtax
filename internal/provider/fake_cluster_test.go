@@ -21,6 +21,7 @@ import (
 	insidepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/insidepb"
 	machinectlpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/machinepb"
 	networkpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/networkpb"
+	pointctlpb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/pointpb"
 	registrypb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/registrypb"
 	machinepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 
@@ -43,7 +44,29 @@ type fakeCluster struct {
 	networks   map[string]*machinepb.Network
 	disks      map[string]*machinepb.Disk
 	machines   map[string]*clusterpb.Placed
+	points     map[string]*machinepb.Point
 	registries map[string]*machinepb.RegistryCredential
+	// execs records one entry per inside Exec stream the fake served: the
+	// machine asked for, the stdin fed, and what the command printed and
+	// exited with. handler decides what a stream answers.
+	execs   []fakeExec
+	handler func(*fakeExec) fakeExecAnswer
+}
+
+// fakeExec is one recorded exec stream.
+type fakeExec struct {
+	Machine string
+	Command []string
+	Stdin   []byte
+}
+
+// fakeExecAnswer is what the fake answers to one exec stream.
+type fakeExecAnswer struct {
+	stdout  []byte
+	stderr  []byte
+	code    int32
+	signal  string
+	errCode codes.Code // non-OK: the stream fails with this instead of answering
 }
 
 // newFakeCluster serves a fakeCluster on a loopback port for the length of
@@ -55,6 +78,7 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 		networks:   map[string]*machinepb.Network{},
 		disks:      map[string]*machinepb.Disk{},
 		machines:   map[string]*clusterpb.Placed{},
+		points:     map[string]*machinepb.Point{},
 		registries: map[string]*machinepb.RegistryCredential{},
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -65,6 +89,7 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 	networkpb.RegisterNetworkServer(srv, &fakeNetworks{f: f})
 	diskpb.RegisterDiskServer(srv, &fakeDisks{f: f})
 	machinectlpb.RegisterMachineServer(srv, &fakeMachines{f: f})
+	pointctlpb.RegisterPointServer(srv, &fakePoints{f: f})
 	insidepb.RegisterInsideServer(srv, &fakeInside{f: f})
 	clusterctlpb.RegisterClusterServer(srv, &fakeClusterEvents{f: f})
 	registrypb.RegisterRegistryCredentialServer(srv, &fakeRegistries{f: f})
@@ -99,6 +124,29 @@ func (f *fakeCluster) machine(id string) *clusterpb.Placed {
 	return f.machines[id]
 }
 
+// point puts a stored point back (nil when absent), the way the other
+// stores' helpers do.
+func (f *fakeCluster) point(id string) *machinepb.Point {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.points[id]
+}
+
+// seedPoint puts a ready point in the store directly, for tests that need
+// one to exist before the resource under test runs.
+func (f *fakeCluster) seedPoint(p *machinepb.Point) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.points[p.GetId()] = p
+}
+
+// execRecord returns the exec streams the fake has served so far.
+func (f *fakeCluster) execRecord() []fakeExec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.execs)
+}
+
 // drop removes an object from whichever store holds it, as if it had been
 // deleted out of band: the Read that follows must take it out of state.
 func (f *fakeCluster) drop(id string) {
@@ -107,6 +155,7 @@ func (f *fakeCluster) drop(id string) {
 	delete(f.networks, id)
 	delete(f.disks, id)
 	delete(f.machines, id)
+	delete(f.points, id)
 	delete(f.registries, id)
 }
 
@@ -231,6 +280,27 @@ func (s *fakeDisks) Create(ctx context.Context, req *diskpb.CreateRequest) (*mac
 		Size:         req.GetSize(),
 		Ready:        true,
 		Architecture: &arch,
+	}
+	applyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
+	s.f.disks[d.GetId()] = d
+	return d, nil
+}
+
+// Copy copies one stored disk, the way a fork's boot-disk copy does.
+func (s *fakeDisks) Copy(ctx context.Context, req *diskpb.CopyRequest) (*machinepb.Disk, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	src, ok := s.f.disks[req.GetDisk()]
+	if !ok {
+		return nil, notFound("disk")
+	}
+	s.f.seq++
+	d := &machinepb.Disk{
+		Id:           fmt.Sprintf("dsk_%020x", s.f.seq),
+		Name:         fmt.Sprintf("dsk-%d", s.f.seq),
+		Size:         src.GetSize(),
+		Ready:        true,
+		Architecture: src.Architecture,
 	}
 	applyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
 	s.f.disks[d.GetId()] = d
@@ -512,8 +582,35 @@ func (s *fakeMachines) Remove(ctx context.Context, req *machinectlpb.RemoveReque
 	return &machinectlpb.RemoveAnswer{Removed: req.GetMachine()}, nil
 }
 
-// fakeInside is the insidepb.InsideServer half: only the Environment call,
-// which sets a stopped machine's environment.
+// Capture captures a point of a stored machine: the point is ready at once,
+// holds a frozen boot disk the cluster keeps itself (stored here too, so a
+// fork's copy can read it), and names the machine it came from.
+func (s *fakeMachines) Capture(ctx context.Context, req *machinectlpb.CaptureRequest) (*machinepb.Point, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	m, ok := s.f.machines[req.GetMachine()]
+	if !ok {
+		return nil, notFound("machine")
+	}
+	s.f.seq++
+	boot := fmt.Sprintf("dsk_%020x", s.f.seq)
+	frozen := &machinepb.Disk{Id: boot, Name: "frozen-" + boot, Ready: true}
+	s.f.disks[boot] = frozen
+	p := &machinepb.Point{
+		Id:     fmt.Sprintf("pnt_%020x", s.f.seq),
+		Of:     m.GetId(),
+		Ready:  true,
+		Disks:  []*machinepb.PointDisk{{Name: "boot", Disk: boot}},
+		Inside: m.GetInside(),
+	}
+	applyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
+	s.f.points[p.GetId()] = p
+	return p, nil
+}
+
+// fakeInside is the insidepb.InsideServer half: Environment sets a stopped
+// machine's environment; Exec records the stream and answers whatever the
+// cluster's handler (or the default) says.
 type fakeInside struct {
 	f *fakeCluster
 	insidepb.UnimplementedInsideServer
@@ -531,6 +628,144 @@ func (s *fakeInside) Environment(ctx context.Context, req *insidepb.EnvironmentR
 	}
 	m.Inside.Environment = req.GetEnvironment()
 	return m, nil
+}
+
+// Exec serves one command run: the start message names the machine and the
+// command, the typed messages carry stdin, and the answer is what the
+// cluster's handler says (by default: the machine ran nothing, exit 0).
+func (s *fakeInside) Exec(stream grpc.BidiStreamingServer[insidepb.ExecRequest, insidepb.Written]) error {
+	req, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	start := req.GetStart()
+	if start == nil {
+		return status.Error(codes.InvalidArgument, "exec: the first message must be a start")
+	}
+	exec := fakeExec{Machine: start.GetMachine(), Command: start.GetExec().GetCommand()}
+	for {
+		req, err := stream.Recv()
+		if err != nil {
+			break
+		}
+		if b := req.GetTyped().GetBytes(); req.GetTyped().GetBytes() != nil {
+			exec.Stdin = append(exec.Stdin, b...)
+		}
+		if req.GetTyped().GetEnd() {
+			break
+		}
+	}
+	s.f.mu.Lock()
+	s.f.execs = append(s.f.execs, exec)
+	handler := s.f.handler
+	s.f.mu.Unlock()
+	answer := fakeExecAnswer{code: 0}
+	if handler != nil {
+		answer = handler(&exec)
+	}
+	if answer.errCode != codes.OK {
+		return status.Error(answer.errCode, "exec: the fake refused this stream")
+	}
+	if len(answer.stdout) > 0 {
+		if err := stream.Send(&insidepb.Written{Written: &insidepb.Written_Output{Output: answer.stdout}}); err != nil {
+			return err
+		}
+	}
+	if len(answer.stderr) > 0 {
+		if err := stream.Send(&insidepb.Written{Written: &insidepb.Written_Errors{Errors: answer.stderr}}); err != nil {
+			return err
+		}
+	}
+	if answer.signal != "" {
+		return stream.Send(&insidepb.Written{Written: &insidepb.Written_Exited{
+			Exited: &insidepb.Exited{Exited: &insidepb.Exited_Signal{Signal: answer.signal}},
+		}})
+	}
+	return stream.Send(&insidepb.Written{Written: &insidepb.Written_Exited{
+		Exited: &insidepb.Exited{Exited: &insidepb.Exited_Code{Code: answer.code}},
+	}})
+}
+
+// fakePoints is the pointpb.PointServer half: points in a map, ready the
+// moment Capture lands them, Remove/Capure served the way the cluster does.
+type fakePoints struct {
+	f *fakeCluster
+	pointctlpb.UnimplementedPointServer
+}
+
+func (s *fakePoints) Get(ctx context.Context, req *pointctlpb.GetRequest) (*machinepb.Point, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	p, ok := s.f.points[req.GetPoint()]
+	if !ok {
+		return nil, notFound("point")
+	}
+	return p, nil
+}
+
+func (s *fakePoints) List(ctx context.Context, req *pointctlpb.ListRequest) (*pointctlpb.ListAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	var out []*machinepb.Point
+	for _, p := range s.f.points {
+		if name := req.GetMatching().GetName(); name != "" && name != p.GetName() {
+			continue
+		}
+		out = append(out, p)
+	}
+	return &pointctlpb.ListAnswer{Points: out}, nil
+}
+
+func (s *fakePoints) Ready(ctx context.Context, req *pointctlpb.ReadyRequest) (*machinepb.Point, error) {
+	return s.Get(ctx, &pointctlpb.GetRequest{Point: req.GetPoint()})
+}
+
+func (s *fakePoints) Update(ctx context.Context, req *pointctlpb.UpdateRequest) (*machinepb.Point, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	p, ok := s.f.points[req.GetPoint()]
+	if !ok {
+		return nil, notFound("point")
+	}
+	applyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
+	return p, nil
+}
+
+func (s *fakePoints) Remove(ctx context.Context, req *pointctlpb.RemoveRequest) (*pointctlpb.RemoveAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	p, ok := s.f.points[req.GetPoint()]
+	if !ok {
+		return nil, notFound("point")
+	}
+	// The frozen disks are the point's own; they go with it.
+	for _, pd := range p.GetDisks() {
+		delete(s.f.disks, pd.GetDisk())
+	}
+	delete(s.f.points, req.GetPoint())
+	return &pointctlpb.RemoveAnswer{Removed: req.GetPoint()}, nil
+}
+
+func (s *fakePoints) Pin(ctx context.Context, req *pointctlpb.PinRequest) (*machinepb.Point, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	p, ok := s.f.points[req.GetPoint()]
+	if !ok {
+		return nil, notFound("point")
+	}
+	p.Pinned = &machinepb.Pinned{}
+	return p, nil
+}
+
+func (s *fakePoints) Unpin(ctx context.Context, req *pointctlpb.UnpinRequest) (*machinepb.Point, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	p, ok := s.f.points[req.GetPoint()]
+	if !ok {
+		return nil, notFound("point")
+	}
+	p.Pinned = nil
+	return p, nil
 }
 
 // fakeClusterEvents is the clusterpb.ClusterServer half: acknowledge the

@@ -15,3 +15,4 @@ crash.*.log
 # Provider builds and packaging output
 /terraform-provider-virtax
 /dist/
+dev.tfrc

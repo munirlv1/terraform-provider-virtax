@@ -6,6 +6,7 @@ package client
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrNotFound is returned (wrapped) when the API answers NOT_FOUND,
@@ -419,6 +420,10 @@ type Client interface {
 	FindSSHKey(ctx context.Context, id string) (*SSHKey, error)
 	RevokeSSHKey(ctx context.Context, gateway, keyID string) error
 	SetMachineEnvironment(ctx context.Context, id string, env MachineEnvironment) (*Machine, error)
+
+	// ExecMachine runs one command inside a machine over the inside Exec
+	// stream, feeding stdin and collecting output until the command exits.
+	ExecMachine(ctx context.Context, machineID string, command []string, stdin []byte, timeout time.Duration) (ExecResult, error)
 
 	// Plaintext reports whether the endpoint is not https:// (unencrypted).
 	Plaintext() bool
