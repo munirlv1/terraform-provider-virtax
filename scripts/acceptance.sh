@@ -628,7 +628,7 @@ ID=$(state_id virtax_machine.m)
 [ "$(phase_of "$ID")" = "running" ]
 # The configured owner and mode reach the file inside the machine.
 [ "$("$VX" machine exec "$ID" -- stat -c '%u %a' /run/secrets/hello)" = "1000 400" ]
-"$TF" state show virtax_machine.m | grep -q 'user   = "1000"'
+"$TF" state show virtax_machine.m | grep 'user   = "1000"' >/dev/null
 plan_clean
 # Import reads the whole inside configuration back: an empty plan.
 forget machine "$ID"

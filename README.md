@@ -222,7 +222,10 @@ The hackathon included verification work, with the following scope and limits:
   unchanged). The current tree was author-reported green on the full
   live acceptance suite against virtax 0.1.25 on 2026-12-28 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 13
-  active); no logs or other artifacts are retained. Virtax 0.1.22+
+  active), and again against virtax 0.1.26 on 2026-12-29 (all 26
+  scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
+  active, including the `virtax_proven_change` cycle); no logs or
+  other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 
