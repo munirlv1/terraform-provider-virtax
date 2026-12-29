@@ -124,22 +124,6 @@ func (f *fakeCluster) machine(id string) *clusterpb.Placed {
 	return f.machines[id]
 }
 
-// point puts a stored point back (nil when absent), the way the other
-// stores' helpers do.
-func (f *fakeCluster) point(id string) *machinepb.Point {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.points[id]
-}
-
-// seedPoint puts a ready point in the store directly, for tests that need
-// one to exist before the resource under test runs.
-func (f *fakeCluster) seedPoint(p *machinepb.Point) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.points[p.GetId()] = p
-}
-
 // execRecord returns the exec streams the fake has served so far.
 func (f *fakeCluster) execRecord() []fakeExec {
 	f.mu.Lock()
