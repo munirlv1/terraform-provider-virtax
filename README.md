@@ -8,6 +8,88 @@
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-light.svg#gh-light-mode-only)
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-dark.svg#gh-dark-mode-only)
 
+## This AI agent has root. Just not on production.
+
+An agent with root inside a virtax machine can patch, configure, and repair —
+that is the point of giving it the machine. The risk is production: a change
+an agent writes lands on the machine your users depend on, and nothing proves
+it works before it is there. `virtax_proven_change` is this provider's answer:
+**give the agent root. Give production proof.** The agent proves its change on
+forks of the real machine, and an approved apply — only an approved apply —
+carries the exact proven script to production.
+
+### How a change is proven, in short
+
+1. **Prove.** An apply without `approve` captures a point of the target
+   machine and forks a workshop from it, where the `agent_command` gets root,
+   the task, and its credentials on stdin, and must write a change script to
+   `/root/change-artifacts/change.sh`.
+2. **Re-run and check.** The exact script is re-run on a second, clean fork
+   of the same point, and the `check` runs after it. Only a green check ends
+   the apply with `status = "proven"` — the script and its `proof_id` (the
+   first 12 hex characters of the script's SHA-256) land in state, and
+   production was never touched.
+3. **Promote, with a human in the loop.** A second apply with
+   `approve = <proof_id>` captures a fresh rollback point of production,
+   re-tests the same script on a third fork, then runs script and check on
+   production. A failure there ends with `status = "needs_human"` and the
+   rollback point in `rollback_point_id` — the provider never rolls back by
+   itself, and destroy does not either.
+
+A person reads `script` from state before approving. Everything except
+`approve` replaces the resource: a proof belongs to the exact task, agent
+command, and check it ran under.
+
+### A small example
+
+```hcl
+resource "virtax_proven_change" "marker" {
+  machine_id    = virtax_machine.target.id
+  task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo."
+  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  check = <<-EOT
+    content=$(cat /var/lib/demo/marker 2>/dev/null)
+    test "$content" = changed-by-proven-demo || { echo "marker says '$content'"; exit 1; }
+  EOT
+  # apply 1 (approve = "") proves on forks; apply 2 promotes:
+  #   terraform apply -var="approve=<proof_id from state>"
+  approve = var.approve
+}
+```
+
+The runnable stack behind this example,
+[`examples/proven-change`](examples/proven-change), proves without an LLM, a
+key, or the network by using a deterministic TEST AGENT; swap its
+`agent_command` for a real one and nothing else changes. The full reference is
+[`docs/resources/proven_change.md`](docs/resources/proven_change.md).
+
+### What this honestly is
+
+- **The proof is only as good as the check.** proven_change proves that the
+  script's change passed this one `check` on forks and in production —
+  nothing more. A loose check makes a hollow proof; writing a check that can
+  only pass on the wanted end state is the human's part of the deal.
+- **Forks carry the machine's secrets.** A fork boots from a copy of the
+  point, so whatever the target machine holds rides along on every fork.
+  That is why the demo stack proves on a throwaway replica — a bare alpine
+  machine holding a marker file, standing in for a machine that would carry
+  real credentials — and never on the production values themselves.
+- **The example agent is deterministic and labeled, not a real agent.** The
+  TEST AGENT is a fixed shell script that always writes the same change.sh;
+  it makes the mechanics provable without an LLM. It is not an AI agent, and
+  no claim here needs one to have run.
+- **Credentials are handled, not hidden.** The agent's LLM and SSH keys come
+  from the provider's environment (`VIRTAX_AGENT_LLM_KEY`,
+  `VIRTAX_AGENT_SSH_KEY`), travel to the agent on stdin, and a script or
+  output that carries one is rejected before anything is proven.
+
+Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
+acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`), and a
+separate live run proved a full deterministic proven-change cycle — prove,
+promote, no-op re-apply, destroy with zero leftover inventory. The provider
+stands at **10 resources and 6 data sources**; the scope and limits of that
+verification are below, in "Hackathon scope and verification".
+
 ## The problem
 
 If you run a [virtax](https://github.com/boxd-sh/virtax) cluster, the official
