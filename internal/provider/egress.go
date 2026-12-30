@@ -205,6 +205,13 @@ func parsePortOrRange(s string) (client.PortOrRange, error) {
 }
 
 func parsePort(s string) (uint32, error) {
+	// The canonical decimal form only: "080" parses to 80, but the state
+	// would then carry the canonical "80" and every later plan would show a
+	// perpetual ports diff. Refusing the non-canonical form at parse time
+	// keeps the config, the state and the cluster's answer on one spelling.
+	if len(s) > 1 && s[0] == '0' {
+		return 0, fmt.Errorf("%q is not a port in canonical form: write it without leading zeros (80, not 080)", s)
+	}
 	n, err := strconv.ParseUint(s, 10, 32)
 	if err != nil || n == 0 || n > 65535 {
 		return 0, fmt.Errorf("%q is not a port from 1 to 65535", s)

@@ -452,8 +452,7 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 			*extraDisks = append(*extraDisks, dev)
 		}
 	}
-	desc := described()
-	disk, err := r.client.CreateDisk(ctx, client.DiskSource{CopyOf: boot}, desc)
+	disk, err := r.client.CreateDisk(ctx, client.DiskSource{CopyOf: boot}, described())
 	if err != nil {
 		// The disk create returns the created disk beside some errors (a
 		// readiness or translation failure after the create itself held):
@@ -472,7 +471,7 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 	// full captured state.
 	m, err := r.client.CreateMachine(ctx, client.MachineSpec{
 		Start:     client.MachineStart{PointID: pointID, DiskID: disk.ID},
-		Described: desc,
+		Described: described(),
 	}, true)
 	if err != nil {
 		// Same for the fork machine: an id the cluster already assigned
@@ -771,7 +770,22 @@ func tailString(s string, n int) string {
 
 // checkOutputTail is the check's own verdict, the last lines it printed.
 func checkOutputTail(res client.ExecResult) string {
-	return firstLine(res.Tail("stdout", 4000))
+	return lastLine(res.Tail("stdout", 4000))
+}
+
+// lastLine returns the final non-empty line of s, cut to 300 characters:
+// the check's verdict ("CHECK-FAIL: marker says …") is what the runner
+// prints last, so that — not a first banner line — is what a failed proof
+// or promotion names.
+func lastLine(s string) string {
+	s = strings.TrimRight(s, " \t\n\r")
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
 }
 
 func firstLine(s string) string {
@@ -870,9 +884,18 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	if nameBase == "" {
 		nameBase = provenNameBase
 	}
-	forkDesc := func() client.Described {
+	// Each fork carries its own name: fork A the agent's workshop ("-pc-a"),
+	// fork B the clean proof fork ("-pc-b"). A single closure naming both
+	// would put two "-pc-a" machines on the cluster — indistinguishable in
+	// `vx machine list`, and the label hunt in a failed apply's cleanup would
+	// name one machine where two exist.
+	forkADesc := func() client.Described {
 		labels, tags := provenForkLabels(cfgLabels, cfgTags)
 		return provenDescribed(provenForkName(nameBase, provenForkAgent), labels, tags)
+	}
+	forkBDesc := func() client.Described {
+		labels, tags := provenForkLabels(cfgLabels, cfgTags)
+		return provenDescribed(provenForkName(nameBase, provenForkProof), labels, tags)
 	}
 	pointDesc := func() client.Described {
 		labels, tags := provenPointLabels(cfgLabels, cfgTags)
@@ -903,7 +926,7 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	// on stdin and the driver wraps its command; its artifacts come back on
 	// the exec's stdout.
 	forkA, _, err := r.forkFromPoint(ctx, proofPoint,
-		provenForkName(nameBase, provenForkAgent), &record, forkDesc, nil)
+		provenForkName(nameBase, provenForkAgent), &record, forkADesc, nil)
 	if err != nil {
 		r.failCreate(ctx, resp, plan, nameBase, record, "Fork A failed", err)
 		return
@@ -943,7 +966,7 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	// with the fork, so it never reads as a promotion on anything else.
 	var extraDisks []string
 	forkB, _, err := r.forkFromPoint(ctx, proofPoint,
-		provenForkName(nameBase, provenForkProof), &record, forkDesc, &extraDisks)
+		provenForkName(nameBase, provenForkProof), &record, forkBDesc, &extraDisks)
 	if err != nil {
 		r.failCreate(ctx, resp, plan, nameBase, record, "Fork B failed", err)
 		return

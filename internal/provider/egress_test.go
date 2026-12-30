@@ -32,6 +32,8 @@ func TestParsePortOrRange(t *testing.T) {
 		{"abc", client.PortOrRange{}, true},
 		{"", client.PortOrRange{}, true},
 		{"80-", client.PortOrRange{}, true},
+		{"080", client.PortOrRange{}, true}, // non-canonical: would diff forever
+		{"0080-0099", client.PortOrRange{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

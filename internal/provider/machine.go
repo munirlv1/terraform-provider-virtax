@@ -1026,8 +1026,27 @@ func resolvedStringList(ctx context.Context, list types.List, where path.Path, d
 	return listStrings(ctx, list, diags)
 }
 
+// environmentEmpty reports whether an environment carries nothing at all. An
+// explicitly empty configuration (env = {}) also lands here — but on a fork
+// that is a *decision* to send no variables, and the cluster cannot tell a
+// clearing from an inheritance in a FromPoint start, which has no Inside
+// field at all. The distinction lives in the plan: envConfigured reports
+// that the configuration named the empty set, and the fork then runs the
+// environment RPC with an empty set instead of silently inheriting.
 func environmentEmpty(e client.MachineEnvironment) bool {
 	return len(e.Env) == 0 && len(e.EnvFrom) == 0 && len(e.Files) == 0
+}
+
+// envConfigured reports whether the plan's environment attributes name their
+// values explicitly (including an explicit empty set) rather than omitting
+// them: an empty-but-configured env on a fork clears, an omitted one
+// inherits.
+func envConfigured(plan machineModel) bool {
+	configured := func(v attr.Value) bool {
+		return v != nil && !v.IsNull() && !v.IsUnknown()
+	}
+	return configured(plan.Env) || configured(plan.EnvSecret) ||
+		configured(plan.EnvFrom) || configured(plan.SecretFiles)
 }
 
 // validateResolvedEnvironment catches an env/env_secret key collision that was
@@ -1103,14 +1122,19 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	// FromEfi and FromPoint have no Inside field. OCI already received the
 	// full environment above; other boot kinds retain the stop/set/start path.
 	// A post-create stop must wait for the initial start to settle first.
+	// An explicitly empty configuration on a fork (env = {} with no other
+	// environment attribute) is a decision, not an omission: the fork runs
+	// the environment RPC with the empty set, clearing what the point
+	// captured, instead of silently inheriting it.
 	fork := !emptyString(plan.PointID)
+	forkClearsEnv := fork && environmentEmpty(env) && envConfigured(plan)
 	postCreateEnv := fork && !environmentEmpty(env)
 	runningCreate := !postCreateEnv && plan.Running.ValueBool()
 	m, err := r.client.CreateMachine(ctx, spec, runningCreate)
-	environmentConfirmed := !fork || environmentEmpty(env)
-	if m != nil && err == nil && (postCreateEnv || !plan.Running.ValueBool()) {
+	environmentConfirmed := !fork || environmentEmpty(env) || forkClearsEnv
+	if m != nil && err == nil && (postCreateEnv || forkClearsEnv || !plan.Running.ValueBool()) {
 		var confirmed bool
-		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv)
+		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv || forkClearsEnv)
 		environmentConfirmed = confirmed
 	}
 	if m != nil {
