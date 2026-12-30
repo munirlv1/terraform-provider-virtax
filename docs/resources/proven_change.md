@@ -45,11 +45,12 @@ proven. When a failed agent run quotes its own output in the error, the
 credentials are redacted from the quote. No credential, and no agent output
 beyond the script and its verify note, enters the state.
 
-Every change to this resource other than `approve` replaces it: the proof is
-tied to the exact task, agent command and check it ran under. An `approve`
-that does not name the current script's `proof_id` is refused and marks the
-resource `disapproved`; the matching approve after it promotes — no replace,
-no re-proof.
+Every change to this resource other than `approve` — and to `name`,
+`labels` and `tags` — replaces it: the proof is tied to the exact task,
+agent command and check it ran under. An `approve` that does not name the
+current script's `proof_id` is refused and marks the resource
+`disapproved`; the matching approve after it promotes — no replace, no
+re-proof.
 
 ## Example Usage
 
