@@ -200,13 +200,25 @@ func (adoptOriginWhenEmpty) PlanModifyString(_ context.Context, req planmodifier
 // keepStateUnlessConfigured keeps a computed value in state when the
 // configuration leaves it unset, so imports and reads of computed attributes
 // do not produce a perpetual diff. A configured value passes through so the
-// resource's update handler can grow/resize it.
+// resource's update handler can grow/resize it. On a replacement the prior
+// object's value must NOT carry over: the create request would pin the old
+// kind/size/ceiling/pin instead of inheriting or defaulting, so the raw null
+// state (a create, whatever the prior object was) leaves the plan alone.
 type keepStateUnlessConfigured struct{}
 
+func (keepStateUnlessConfigured) Description(context.Context) string {
+	return "Keep the prior state value unless the configuration sets one; never on a replacement."
+}
+
 // defaultWhenNew gives an optional+computed attribute its default only when
-// the resource is new. A static default also applies on update, where a value
-// the cluster chose (a fork's size or kind, an imported pinned or running
-// flag) must survive.
+// the resource is being created: on a brand-new resource and on a
+// replacement, whose create request runs with a null raw state. A static
+// default also applies on update, where a value the cluster chose (a fork's
+// size or kind, an imported pinned or running flag) must survive. An import
+// refresh plans against a raw state that only holds the id: giving the
+// default there would contradict the read-back that fills the attribute
+// from the cluster, and a detached host's null port would plan an update
+// to 80.
 type defaultWhenNew struct {
 	stringValue string
 	int64Value  int64
@@ -214,7 +226,7 @@ type defaultWhenNew struct {
 }
 
 func (d defaultWhenNew) Description(context.Context) string {
-	return "Give the default when the resource is new; keep the prior value on update."
+	return "Give the default when the resource is created; keep the prior or read value otherwise."
 }
 
 func (d defaultWhenNew) MarkdownDescription(ctx context.Context) string {
@@ -222,25 +234,21 @@ func (d defaultWhenNew) MarkdownDescription(ctx context.Context) string {
 }
 
 func (d defaultWhenNew) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.StringValue(d.stringValue)
 	}
 }
 
 func (d defaultWhenNew) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.Int64Value(d.int64Value)
 	}
 }
 
 func (d defaultWhenNew) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.BoolValue(d.boolValue)
 	}
-}
-
-func (keepStateUnlessConfigured) Description(context.Context) string {
-	return "Keep the prior state value unless the configuration sets one."
 }
 
 func (keepStateUnlessConfigured) MarkdownDescription(ctx context.Context) string {
@@ -248,19 +256,19 @@ func (keepStateUnlessConfigured) MarkdownDescription(ctx context.Context) string
 }
 
 func (keepStateUnlessConfigured) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }

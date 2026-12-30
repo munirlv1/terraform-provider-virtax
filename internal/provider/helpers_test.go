@@ -119,9 +119,22 @@ func TestKeepStateUnlessConfigured(t *testing.T) {
 		ConfigValue: types.Int64Null(),
 		StateValue:  types.Int64Value(10737418240),
 		PlanValue:   types.Int64Unknown(),
+		State:       machineObject(true),
 	}, resp)
 	if resp.PlanValue.ValueInt64() != 10737418240 {
 		t.Fatalf("plan = %v, want 10737418240", resp.PlanValue)
+	}
+	// On a replacement (create with a null raw state) the old object's value
+	// must not pin the new create request.
+	resp = &planmodifier.Int64Response{PlanValue: types.Int64Unknown()}
+	keepStateUnlessConfigured{}.PlanModifyInt64(context.Background(), planmodifier.Int64Request{
+		ConfigValue: types.Int64Null(),
+		StateValue:  types.Int64Value(10737418240),
+		PlanValue:   types.Int64Unknown(),
+		State:       machineObject(false),
+	}, resp)
+	if !resp.PlanValue.IsUnknown() {
+		t.Fatalf("plan = %v, want unknown so the replacement inherits or defaults", resp.PlanValue)
 	}
 }
 
@@ -136,6 +149,7 @@ func TestKeepStateUnlessConfiguredBools(t *testing.T) {
 		ConfigValue: types.BoolNull(),
 		StateValue:  types.BoolValue(true),
 		PlanValue:   types.BoolUnknown(),
+		State:       machineObject(true),
 	}, resp)
 	if !resp.PlanValue.ValueBool() {
 		t.Fatalf("plan = %v, want the imported true", resp.PlanValue)
@@ -164,6 +178,7 @@ func TestDefaultWhenNewBools(t *testing.T) {
 			ConfigValue: tt.config,
 			StateValue:  tt.state,
 			PlanValue:   types.BoolUnknown(),
+			State:       machineObject(false),
 		}, resp)
 		if got := resp.PlanValue; got.ValueBool() != tt.want.ValueBool() || got.IsNull() != tt.want.IsNull() {
 			t.Errorf("%s: plan = %v, want %v", tt.name, got, tt.want)
