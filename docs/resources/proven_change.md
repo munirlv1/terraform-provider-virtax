@@ -140,16 +140,26 @@ re-derived from the cluster. Apply a new capture instead.
   failed create cannot remove its helpers either, the state goes out with
   those ids in the `leftover_*` sets, so the retry never depends on reading
   a warning.
-- Destroy removes the helper leftovers and the rollback point. It does **not**
-  roll production back: the change stays, and a human who wants the rollback
-  point afterwards should capture its id before destroying.
+- Destroy removes the helper leftovers and the rollback point, and with
+  them the promotion's files from production: the marker, its `.done` file
+  and the staged script at `/root/proven-change/change.sh`. Only a marker
+  naming this script's own `proof_id` is removed — another change's marker
+  (and the files beside it) belongs to that change and stays. Destroy does
+  **not** roll production back: the change stays, and a human who wants the
+  rollback point afterwards should capture its id before destroying.
 - The promotion marker (`/var/lib/proven-change/marker`) holds the promoted
-  script's `proof_id`, and the `.done` file next to it is written only
-  after the script and the check passed in production. A second
+  script's `proof_id`, and the `.done` file next to it — which carries the
+  same `proof_id` — is written only after the script and the check passed
+  in production. A second
   promotion of the same script is a no-op; a promotion of another script is
   refused while the marker stands. A marker without the `.done` file is a
   run that never completed: the next approved apply runs the script again
-  instead of claiming the promotion.
+  instead of claiming the promotion, and the rollback point that predates
+  the run is kept.
+- A failure staging the files in production (the script or the marker
+  write) or writing the `.done` stamp after a passing run leaves the status
+  `proven`: the proof stands and the next apply retries the promotion. Only
+  a failed script or check run ends `needs_human`.
 - `needs_human` is a decision for a person: no apply promotes it again, even
   with the matching approve. Roll production back from the rollback point
   with `virtax_point` (a manual restore), or replace the resource for a

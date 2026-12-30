@@ -36,9 +36,10 @@ carries the exact proven script to production.
    rollback point in `rollback_point_id` — the provider never rolls back by
    itself, and destroy does not either.
 
-A person reads `script` from state before approving. Everything except
-`approve` replaces the resource: a proof belongs to the exact task, agent
-command, and check it ran under.
+A person reads `script` from state before approving. Changing `machine_id`,
+`task`, `agent_command` or `check` replaces the resource (a proof belongs to
+the exact task, agent command, and check it ran under); `name`, `labels` and
+`tags` apply in place on the next apply, alongside an approve.
 
 ### A small example
 

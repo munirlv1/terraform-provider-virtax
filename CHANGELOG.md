@@ -28,7 +28,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the agent on its standard input; a change script or verify output that
   carries either is refused before anything is proven. No credential and no
   agent transcript enters the state.
-- Any configuration change other than `approve` replaces the resource. An
+- The configuration attributes that decide the proof (`machine_id`, `task`,
+  `agent_command`, `check`) replace the resource on a change; `name`,
+  `labels` and `tags` apply in place on the next apply. An
   `approve` that does not name the current script's `proof_id` is refused and
   marks the resource `disapproved`. A promotion whose marker is already on
   production is a no-op for the same script and refused for another.

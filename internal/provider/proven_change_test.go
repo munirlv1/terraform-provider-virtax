@@ -124,6 +124,11 @@ func (fs *fakeFS) handle(e *fakeExec) fakeExecAnswer {
 			m[path] = string(e.Stdin)
 		}
 		return fakeExecAnswer{}
+	case strings.Contains(cmd, "rm -f "): // a file removal
+		if path := singleQuotedPathAfter(cmd, "rm -f "); path != "" {
+			delete(m, path)
+		}
+		return fakeExecAnswer{}
 	case strings.Contains(cmd, "cat "+provenMarkerPath): // the marker read
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath])}
 	case strings.Contains(cmd, "test -f "+provenMarkerPath+".done"):
@@ -199,6 +204,25 @@ func quotedPathAfter(cmd, marker string) string {
 	}
 	rest := cmd[i+len(marker):]
 	j := strings.Index(rest, `"`)
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}
+
+// singleQuotedPathAfter returns the first single-quoted word after marker
+// in cmd (the shape shQuote produces, which removeMachineFile sends).
+func singleQuotedPathAfter(cmd, marker string) string {
+	i := strings.Index(cmd, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := cmd[i+len(marker):]
+	if !strings.HasPrefix(rest, "'") {
+		return ""
+	}
+	rest = rest[1:]
+	j := strings.Index(rest, "'")
 	if j < 0 {
 		return ""
 	}
