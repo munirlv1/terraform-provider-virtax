@@ -63,7 +63,9 @@ output "machine_ip" {
 - `ca_cert_file` (String) PEM CA bundle used to verify an `https://` endpoint whose certificate comes from the cluster's own CA (`.virtax-state/ca.pem` beside `cluster.toml`). It is ignored on a non-`https://` endpoint; the provider warns when that is the case.
 - `require_tls` (Boolean) Refuse to run against a non-`https://` endpoint: set `true` in production so a plaintext endpoint fails configuration instead of sending the API key unencrypted. Defaults to `false`.
 - `wait_timeout_seconds` (Number) How long create/update waits for a disk, point, or host to become ready, and for a machine to reach its phase. Default `600`; `0` also means `600`, not "no wait".
+- `call_timeout_seconds` (Number) How long one unary RPC may take when the call carries no deadline of its own: a node that accepts a Get, Create, Update or Delete and never answers fails that call instead of hanging the apply. Default `300`; `0` also means `300`. Raise it when a large disk create or capture legitimately needs longer.
 
-Every unary RPC also carries its own deadline (5 minutes unless the operation
-has a shorter one), so a cluster node that accepts a call and never answers
+Every unary RPC also carries its own deadline (this timeout, 5 minutes
+unless `call_timeout_seconds` says otherwise, and never longer than the
+operation's own), so a cluster node that accepts a call and never answers
 fails that call instead of hanging the apply.

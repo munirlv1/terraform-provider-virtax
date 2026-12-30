@@ -46,6 +46,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `examples/proven-change`: a runnable stack proving one small change end to
   end with a deterministic, clearly labeled TEST AGENT (no LLM, no key);
   swap `agent_command` for a real agent to prove a real change.
+- `scripts/acceptance.sh`: a live `virtax_proven_change` scenario (27th of
+  the suite) — a deterministic test agent proves against a real cluster,
+  the approve promotes, the leftover sets read empty with the rollback
+  point still present, a re-asserted approve is a no-op that keeps the
+  rollback point, a labels change applies in place, and destroy removes
+  the rollback point and the promotion's files from production.
 
 ## [0.3.15] - 2026-12-29
 
@@ -85,7 +91,7 @@ upgrade, per the notes.
   to the cluster's current value; it is not a replacement or an update to
   the object.
 - **Every unary RPC carries a deadline** (5 minutes by default,
-  `call_timeout` in the provider block). An RPC that hangs now fails the
+  `call_timeout_seconds` in the provider block). An RPC that hangs now fails the
   apply instead of hanging it.
 - **`require_tls` in the provider block** makes a non-`https://` endpoint a
   hard error. It defaults to `false` (existing behavior); set it on TLS
@@ -105,14 +111,14 @@ upgrade, per the notes.
   into something else, expect one refresh.
 - **Long-running unary calls** (a large disk create, a slow host DNS
   wait) that previously ran unbounded now fail after 5 minutes; raise
-  `call_timeout` if your cluster legitimately needs longer.
+  `call_timeout_seconds` if your cluster legitimately needs longer.
 - **`ca_cert_file` on a plaintext endpoint and an empty `api_key` now
   warn**; both configurations were silently wrong before.
 
 ### Added
 
 - **`require_tls` provider attribute** (see breaking changes).
-- **`call_timeout` provider attribute** for the per-RPC deadline.
+- **`call_timeout_seconds` provider attribute** for the per-RPC deadline.
 - **End-to-end `virtax_registry_credential` test against the fake
   cluster**: the fake control API serves `RegistryCredential` (create/get/
   list/update/remove), and the resource's create, in-place update, drift

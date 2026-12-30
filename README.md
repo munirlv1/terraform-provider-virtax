@@ -85,9 +85,11 @@ key, or the network by using a deterministic TEST AGENT; swap its
   output that carries one is rejected before anything is proven.
 
 Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
-acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`), and a
-separate live run proved a full deterministic proven-change cycle — prove,
-promote, no-op re-apply, destroy with zero leftover inventory. The provider
+acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`) plus a
+full deterministic `virtax_proven_change` live cycle — prove, promote,
+no-op re-assert, labels change in place, destroy with a clean inventory
+(that scenario now lives in `scripts/acceptance.sh`, as scenario 27). The
+provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
 verification are below, in "Hackathon scope and verification".
 
@@ -274,8 +276,9 @@ The hackathon included verification work, with the following scope and limits:
   fake, not the real API: it covers 5 of the 10 resources end-to-end and cannot
   catch protocol or live-cluster behavior the fake got wrong.
 - The live acceptance suite,
-  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 26 scenario
-  sections including the demo stack), applies real resources against a cluster
+  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 27 scenario
+  sections including the demo stack and the full `virtax_proven_change`
+  live cycle), applies real resources against a cluster
   you provide and is run manually
   ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
   not on every push. Most scenarios end with a clean plan and a destroy;
@@ -307,7 +310,9 @@ The hackathon included verification work, with the following scope and limits:
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 13
   active), and again against virtax 0.1.26 on 2026-12-29 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
-  active, including the `virtax_proven_change` cycle); no logs or
+  active), with the `virtax_proven_change` live cycle added to the suite
+  afterwards and run green against the same cluster (scenario 27); no
+  logs or
   other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
