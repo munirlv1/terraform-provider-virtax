@@ -55,8 +55,13 @@ resource "virtax_public_port" "exposure" {
 }
 
 # The exposure, read back from the cluster by name: this is what a responder's
-# second, read-only configuration would use to check (or re-point) the port
-# without managing it in that stack. depends_on defers the read to the apply
+# second, read-only configuration would use to CHECK the port while the
+# investigation runs. It is a read, not a hand-off: do not re-point this port
+# at the analysis fork — a compromised machine's fork holds the compromise,
+# and publishing the fork on the affected machine's public address puts the
+# captured state back on the internet. To serve something from the fork,
+# detach the exposure (clear machine_id on the port) and give the fork its
+# own port, if it needs one at all. depends_on defers the read to the apply
 # that creates the port: a by-name lookup of an object this stack has yet to
 # create would fail at plan time.
 data "virtax_public_port" "exposure" {
@@ -84,6 +89,11 @@ resource "virtax_disk" "analysis_boot" {
 # The analysis machine: a fork of the evidence point. It carries on exactly
 # where the captured machine was — same processes, same memory, same disk
 # contents — so the incident can be examined without changing the evidence.
+# Isolation is yours to add: the fork shares the affected machine's network
+# by default, and a captured compromise restarts with the fork. For a
+# hostile capture, put the fork on its own network (its own virtax_network)
+# and set egress_all = false with only the allow rules the analysis needs,
+# so it cannot call out or reach the production network.
 resource "virtax_machine" "analysis" {
   name       = "incident-fork-analysis"
   point_id   = virtax_point.evidence.id

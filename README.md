@@ -77,7 +77,11 @@ the exact task, agent command, and check it ran under); `name`, `labels` and
 resource "virtax_proven_change" "marker" {
   machine_id    = virtax_machine.target.id
   task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo."
-  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  # The agent's key is NOT put in the prompt or the command line: it travels
+  # on the agent's stdin (task, credentials marker, keys). The command below
+  # strips the credentials section before the prompt, so the key never lands
+  # in argv, `ps`, or the prompt itself.
+  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\""
   check = <<-EOT
     content=$(cat /var/lib/demo/marker 2>/dev/null)
     test "$content" = changed-by-proven-demo || { echo "marker says '$content'"; exit 1; }
@@ -91,7 +95,8 @@ resource "virtax_proven_change" "marker" {
 The runnable stack behind this example,
 [`examples/proven-change`](examples/proven-change), proves without an LLM, a
 key, or the network by using a deterministic TEST AGENT; swap its
-`agent_command` for a real one and nothing else changes. The full reference is
+`agent_command` for a real one that reads the task and credentials from
+stdin, and nothing else changes. The full reference is
 [`docs/resources/proven_change.md`](docs/resources/proven_change.md).
 
 ### What this honestly is
@@ -471,6 +476,10 @@ kept. `virtax_disk` and `virtax_point` also take `pinned` (see below).
 `egress_rules`:
 
 ```hcl
+# This is NOT an allowlist: rules run in order and traffic no rule matches is
+# LET OUT. The two rules below deny SMTP and pin inside traffic — everything
+# else still leaves. To restrict for real, end the list with a deny to
+# 0.0.0.0/0, or set egress_all = false with the rules you need kept.
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = virtax_disk.nginx.id
@@ -682,7 +691,9 @@ same name, the data source returns an error asking for the `id` instead.
   boot disk, and forks a second machine from the point.
 - `examples/incident-fork` — preserves an affected machine as a point, forks
   an analysis machine from it, and keeps the machine's public port a
-  detachable resource a second configuration can read by name.
+  detachable resource a second read-only configuration can check by name
+  (the fork is NOT put on the affected machine's public address; see the
+  note in its main.tf).
 - `examples/migration-dry-run` — captures the app machine before a migration
   and rehearses the steps on a fork, leaving the app machine unmutated.
 - `examples/pr-preview` — a per-PR preview machine behind a public port, with

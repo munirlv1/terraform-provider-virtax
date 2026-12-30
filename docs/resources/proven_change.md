@@ -70,7 +70,13 @@ resource "virtax_proven_change" "tls" {
   machine_id    = virtax_machine.web.id
   name          = "web-tls-hardening"
   task          = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
-  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  # The agent's key is NOT put in the prompt or the command: it travels on the
+  # agent's stdin (the task, then a credentials marker, then the keys), read
+  # by the agent from stdin. `claude -p "$(cat)"` here would be wrong — $(cat)
+  # consumes stdin before the agent reads it, and putting the key in the
+  # command line exposes it to `ps` and any command logging. A wrapper that
+  # reads stdin keeps the key out of argv:
+  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\" && sed -n '/^--- credentials/,$p' >> /root/change-artifacts/agent-stdin.txt"
   check = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)

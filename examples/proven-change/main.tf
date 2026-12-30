@@ -2,9 +2,11 @@
 # not a real one. The agent_command below is a deterministic shell script
 # that always writes the same change.sh, so this stack's apply 1 proves
 # without an LLM, without a key, and without the network. Swap agent_command
-# for a real agent (claude -p "$(cat)" or similar) and set
+# for a real agent that reads its stdin — the task first, then a
+# "--- credentials" marker line, then the keys on their own lines — and set
 # VIRTAX_AGENT_LLM_KEY in the provider's environment to prove a real change;
-# everything else stays the same.
+# everything else stays the same. Do not move the key into the command line
+# or the prompt: it would be visible to `ps` and any command logging.
 #
 # The target is a tiny OCI machine (256 MiB) whose only job is to hold a
 # marker file the check reads.
