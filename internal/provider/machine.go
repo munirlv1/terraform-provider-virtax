@@ -352,6 +352,13 @@ func (r *machineResource) ValidateConfig(ctx context.Context, req resource.Valid
 		}
 	}
 
+	// A fork (a create with point_id, including a replacement whose config
+	// names one) cannot carry ceilings: the cluster's FromPoint has no size
+	// ceiling field. Rejecting it here, at plan, keeps the failure before any
+	// destroy of the replaced machine — the create-side check runs too late
+	// to save the old object.
+	validateMachineCeilings(cfg, &resp.Diagnostics)
+
 	// Boot source: disk_id alone boots it (OCI or EFI); point_id forks and
 	// also needs disk_id as the copied boot disk. Neither is an error the
 	// client would only find at create time.
