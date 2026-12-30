@@ -182,3 +182,44 @@ func TestPlanNewResourceDefaults(t *testing.T) {
 		})
 	}
 }
+
+// A detached host imports with port null (the API reports none) and its
+// post-import plan must stay empty: the 80 default is for a new host, and
+// planning it would keep showing an update that never converges. The prior
+// state here is what the read after import writes back.
+func TestPlanImportDetachedHostPortStaysNull(t *testing.T) {
+	t.Parallel()
+	prior := map[string]tftypes.Value{
+		"id":             strVal("hst_1"),
+		"hostname":       strVal("a.example.com"),
+		"mode":           strVal("tls"),
+		"port":           tftypes.NewValue(tftypes.Number, nil), // detached: no port
+		"wakes":          boolVal(false),
+		"proxy_protocol": boolVal(false),
+	}
+	config := map[string]tftypes.Value{"hostname": strVal("a.example.com")}
+	plan, replace := defaultsProtocolPlan(t, "virtax_host", prior, config)
+	if got := planAttr(t, plan, "port"); !got.IsNull() {
+		t.Fatalf("detached host plan port = %v, want null", got)
+	}
+	if len(replace) != 0 {
+		t.Fatalf("detached host import plans replacements: %v", replace)
+	}
+}
+
+// Planning a fork — a new machine or the create phase of a replacement, both
+// seen by the provider as a null prior state — must not pin a size: a point
+// fork inherits its size and kind, so the omitted values plan unknown.
+func TestPlanReplacementForkDoesNotPinOldSize(t *testing.T) {
+	t.Parallel()
+	config := map[string]tftypes.Value{
+		"point_id": strVal("pnt_1"),
+		"disk_id":  strVal("dsk_1"),
+	}
+	plan, _ := defaultsProtocolPlan(t, "virtax_machine", nil, config)
+	for _, attr := range []string{"cpus", "memory_bytes", "max_cpus", "max_memory_bytes", "kind"} {
+		if got := planAttr(t, plan, attr); got.IsKnown() {
+			t.Fatalf("replacement fork plan %s = %v, want unknown so the point decides", attr, got)
+		}
+	}
+}

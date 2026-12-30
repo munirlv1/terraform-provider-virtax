@@ -229,6 +229,8 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	// Clearing machine_id detaches the host (to=nil), whatever port says; a
 	// port change re-points it, and a proxy_protocol change is set in place.
+	// The detach runs before any re-point so a plan that both narrows the
+	// route and clears it never re-points on the way down.
 	var next *client.Host
 	if emptyString(plan.MachineID) && !emptyString(state.MachineID) {
 		next, err = r.client.DetachHost(ctx, id)

@@ -204,6 +204,9 @@ func (adoptOriginWhenEmpty) PlanModifyString(_ context.Context, req planmodifier
 // object's value must NOT carry over: the create request would pin the old
 // kind/size/ceiling/pin instead of inheriting or defaulting, so the raw null
 // state (a create, whatever the prior object was) leaves the plan alone.
+// An attribute the cluster has no value for (a detached host's port) imports
+// as null into a non-null raw state: keeping that null is what makes the
+// post-import plan converge.
 type keepStateUnlessConfigured struct{}
 
 func (keepStateUnlessConfigured) Description(context.Context) string {
@@ -256,19 +259,43 @@ func (keepStateUnlessConfigured) MarkdownDescription(ctx context.Context) string
 }
 
 func (keepStateUnlessConfigured) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	// Unknown planned over null state on an existing object: the cluster has
+	// no value for this attribute (a detached host's port is null). Keeping
+	// the null is what makes the plan converge instead of re-asking.
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }

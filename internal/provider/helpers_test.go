@@ -114,6 +114,7 @@ func TestAdoptOriginWhenEmpty(t *testing.T) {
 }
 
 func TestKeepStateUnlessConfigured(t *testing.T) {
+	// An update: the raw state is non-null, so the cluster's value stays.
 	resp := &planmodifier.Int64Response{PlanValue: types.Int64Unknown()}
 	keepStateUnlessConfigured{}.PlanModifyInt64(context.Background(), planmodifier.Int64Request{
 		ConfigValue: types.Int64Null(),
@@ -124,8 +125,9 @@ func TestKeepStateUnlessConfigured(t *testing.T) {
 	if resp.PlanValue.ValueInt64() != 10737418240 {
 		t.Fatalf("plan = %v, want 10737418240", resp.PlanValue)
 	}
-	// On a replacement (create with a null raw state) the old object's value
-	// must not pin the new create request.
+	// On a create — a new resource or the create phase of a replacement —
+	// the raw state is null, so the old object's value must not pin the
+	// create request.
 	resp = &planmodifier.Int64Response{PlanValue: types.Int64Unknown()}
 	keepStateUnlessConfigured{}.PlanModifyInt64(context.Background(), planmodifier.Int64Request{
 		ConfigValue: types.Int64Null(),

@@ -1318,6 +1318,36 @@ func (r *machineResource) restorePhase(ctx context.Context, id, phase string, cu
 	return fresh, err
 }
 
+// egressNarrows reports whether moving from the machine's current policy to
+// the planned one takes access away: allow-all to anything else, or rules to
+// rules that stop allowing some block they used to allow. A narrowing must
+// land before the machine is started, resumed or woken, so it is never up
+// with the door still open.
+func egressNarrows(before, after client.Egress) bool {
+	beforeAll := before.Everything != nil && *before.Everything
+	afterAll := after.Everything != nil && *after.Everything
+	if afterAll {
+		return false // anything to allow-all is a widening
+	}
+	if beforeAll {
+		return true
+	}
+	// Rules to rules: narrowed when a block the old rules allowed is no
+	// longer allowed by the new ones.
+	old := map[string]struct{}{}
+	for _, r := range before.Rules {
+		if r.Action == "allow" {
+			old[r.To+"\x00"+r.Protocol] = struct{}{}
+		}
+	}
+	for _, r := range after.Rules {
+		if r.Action == "allow" {
+			delete(old, r.To+"\x00"+r.Protocol)
+		}
+	}
+	return len(old) > 0
+}
+
 func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state machineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -1439,6 +1469,24 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 	change := phaseChange(plan.Running.ValueBool(), m, resize)
+	// A narrower egress policy must be confirmed before the machine is
+	// brought up: started, resumed or woken. Widening keeps the cluster's
+	// order so a failed phase move does not stand between the plan and the
+	// policy it asked for.
+	if change != "" && change != "stop" && m.Egress != nil {
+		narrowing := egressNarrows(*m.Egress, *egress)
+		if narrowing && egressChanged(plan, m) {
+			next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
+			if next != nil {
+				m = next
+				egress = nil // already confirmed
+			}
+			if egressErr != nil {
+				fail("Set machine egress failed", egressErr)
+				return
+			}
+		}
+	}
 	var phaseErr error
 	switch change {
 	case "start":
@@ -1522,7 +1570,7 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 			}
 		}
 	}
-	if egressChanged(plan, m) {
+	if egress != nil && egressChanged(plan, m) {
 		next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
 		if next != nil {
 			m = next

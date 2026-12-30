@@ -238,6 +238,24 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 		resp.Diagnostics.AddError("Update public port failed", err.Error())
 		return
 	}
+	// Narrow the allow-list before re-pointing: once the port routes to the
+	// new machine, the old (possibly wider) list must not still decide who
+	// reaches it. A widening goes through the same order — it cannot open the
+	// old target, the re-point has not happened yet.
+	if !plan.From.Equal(state.From) {
+		next, allowErr := r.client.AllowPort(ctx, id, from)
+		if next != nil {
+			p = next
+		}
+		if allowErr != nil {
+			// Keep the confirmed metadata; the last remote object still
+			// reports the route, while prior state supplies values the API
+			// omits.
+			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
+			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
+			return
+		}
+	}
 	if !plan.MachineID.Equal(state.MachineID) ||
 		plan.Net.ValueString() != state.Net.ValueString() ||
 		plan.TargetPort.ValueInt64() != state.TargetPort.ValueInt64() {
@@ -246,22 +264,10 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 			p = next
 		}
 		if routeErr != nil {
-			// Metadata was updated, but the new route was not confirmed.
+			// Metadata and the allow-list were updated, but the new route was
+			// not confirmed.
 			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
 			resp.Diagnostics.AddError("Route public port failed", routeErr.Error())
-			return
-		}
-	}
-	if !plan.From.Equal(state.From) {
-		next, allowErr := r.client.AllowPort(ctx, id, from)
-		if next != nil {
-			p = next
-		}
-		if allowErr != nil {
-			// Keep a confirmed route; the last remote object still reports the
-			// allow-list, while prior state supplies values the API omits.
-			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
-			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
 			return
 		}
 	}

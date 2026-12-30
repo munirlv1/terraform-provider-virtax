@@ -409,24 +409,26 @@ func TestPublicPortUpdateRouteErrorWritesBestKnownState(t *testing.T) {
 	}
 }
 
+// The allow-list is now confirmed before the re-point (a narrowing must land
+// while the port still points at the old machine), so a failed Allow leaves
+// the old route untouched and nothing new confirmed.
 func TestPublicPortUpdateAllowErrorRetainsConfirmedRoute(t *testing.T) {
 	ctx := context.Background()
-	prior, plan, oldRemote, newRemote := publicPortPartialUpdateModels(ctx)
+	prior, plan, oldRemote, _ := publicPortPartialUpdateModels(ctx)
 	updated := *oldRemote
 	updated.Name = "new"
 	stub := &partialPublicPortClient{
 		updated:  &updated,
-		routed:   newRemote,
 		allowErr: errors.New("injected allow failure"),
 	}
 	got, resp := runPartialUpdate(t, &publicPortResource{}, stub, prior, plan)
 	requirePartialUpdateError(t, resp, "Allow public port failed")
-	if got.Name.ValueString() != "new" || got.MachineID.ValueString() != "mch_new" || got.TargetPort.ValueInt64() != 8080 {
-		t.Fatalf("name/route = %q/%q/%d, want confirmed new/mch_new/8080", got.Name.ValueString(), got.MachineID.ValueString(), got.TargetPort.ValueInt64())
+	if got.Name.ValueString() != "new" || got.MachineID.ValueString() != "mch_old" || got.TargetPort.ValueInt64() != 80 {
+		t.Fatalf("name/route = %q/%q/%d, want confirmed name only, old route mch_old/80", got.Name.ValueString(), got.MachineID.ValueString(), got.TargetPort.ValueInt64())
 	}
 	wantFrom := listValue([]string{"10.0.0.0/8"})
 	if !got.From.Equal(wantFrom) {
-		t.Fatalf("from = %v, want prior unapplied list %v", got.From, wantFrom)
+		t.Fatalf("from = %v, want the still-applied old list %v", got.From, wantFrom)
 	}
 }
 
