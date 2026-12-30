@@ -76,10 +76,14 @@ output "status" {
   value = virtax_proven_change.marker.status
 }
 
-output "script" {
-  value = virtax_proven_change.marker.script
-}
-
+# The script is sensitive: an agent-written change script often names hosts,
+# paths or credential locations it read from the machine. An output would
+# print it into CI logs and plan files, so it is not exported here — read it
+# from `terraform show` or the state when deciding on the approve, and keep
+# it out of outputs.
+# output "script" {
+#   value = virtax_proven_change.marker.script
+# }
 output "rollback_point_id" {
   value = virtax_proven_change.marker.rollback_point_id
 }

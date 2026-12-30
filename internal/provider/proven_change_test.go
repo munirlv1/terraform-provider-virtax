@@ -742,6 +742,12 @@ func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 
 // runProvenDelete runs one Delete over the given state.
 func runProvenDelete(t *testing.T, c client.Client, state provenChangeModel) diag.Diagnostics {
+	return runProvenDeleteClient(t, c, state)
+}
+
+// runProvenDeleteClient is runProvenDelete over an arbitrary client (the
+// fake, or a wrapper around it that fails some calls).
+func runProvenDeleteClient(t *testing.T, c client.Client, state provenChangeModel) diag.Diagnostics {
 	t.Helper()
 	ctx := context.Background()
 	r := &provenChangeResource{}

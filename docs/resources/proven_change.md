@@ -121,8 +121,11 @@ resource "virtax_proven_change" "tls" {
 - `id` (String) The change's id: `pcv-` followed by the change's `proof_id`.
 - `script` (String) The change script exactly as it ran on the clean fork and
   in production — the thing a human reads before approving. Null until one is
-  proven. (The agent's optional `verify.txt` note enters state only inside a
-  failure message's tail, not as a state attribute.)
+  proven. Sensitive: an agent-written script often embeds paths, hosts or
+  secrets it read from the machine — keep it out of outputs and logs, and
+  read it from the state when deciding on the approve. (The agent's optional
+  `verify.txt` note enters state only inside a failure message's tail, not as
+  a state attribute.)
 - `proof_id` (String) The first 12 characters of the SHA-256 over the script,
   the target machine's id and the check together: the value `approve` must
   name, and what the promotion marker on production holds. Binding the three
@@ -174,9 +177,15 @@ re-derived from the cluster. Apply a new capture instead.
   them the promotion's files from production: the marker, its `.done` file
   and the staged script at `/root/proven-change/change.sh`. Only a marker
   naming this script's own `proof_id` is removed — another change's marker
-  (and the files beside it) belongs to that change and stays. Destroy does
-  **not** roll production back: the change stays, and a human who wants the
-  rollback point afterwards should capture its id before destroying.
+  (and the files beside it) belongs to that change and stays. The
+  production files are the **last** thing a destroy removes: when the
+  rollback point or a helper leftover cannot be removed, destroy reports
+  the failure and leaves marker, stamp and script in place, so the next
+  apply still sees "a promotion stands here (unfinished)" instead of
+  reading a wiped machine as a clean slate while its rollback record may
+  be alive. Destroy does **not** roll production back: the change stays,
+  and a human who wants the rollback point afterwards should capture its
+  id before destroying.
 - The promotion marker (`/var/lib/proven-change/marker`) holds the promoted
   script's `proof_id`, and the `.done` file next to it carries the same
   `proof_id`; it is written only after the script and the check passed
@@ -206,6 +215,69 @@ re-derived from the cluster. Apply a new capture instead.
   with `virtax_point` (a manual restore), or replace the resource for a
   fresh proof. A `disapproved` status is different: it only marked one
   refused approve, and the matching approve after it promotes.
+
+## Applied changes, rollbacks and lost state
+
+### Applying several changes in sequence
+
+Each `virtax_proven_change` applies **one** script. Applying a second
+change to the same machine is a separate resource with its own proof — and
+the first change's promotion marker stands in its way: promotion refuses
+while production holds a marker this change does not own. The intended
+sequence is:
+
+1. First change: apply without `approve` (prove), read `script` and
+   `proof_id`, then apply with `approve = <proof_id>` (promote). The
+   marker on production now names change 1.
+2. Destroy change 1's resource **before** promoting change 2. Destroy
+   removes the rollback point and — once that held — change 1's marker
+   and stamp from production; the change itself stays on the machine.
+   Destroying here sacrifices change 1's rollback point: it photographed
+   the machine before change 1, and change 2's promotion captures a fresh
+   one anyway. Read its id first if you may ever need it.
+3. Second change proves and promotes against the marker-free machine.
+
+Skipping step 2 makes change 2's promotion refuse with "production holds
+the promotion marker of another change" — that refusal is the guard, not
+an error to work around by deleting the marker by hand.
+
+### When the state is lost
+
+The proof, script, status and rollback point live **only in this
+resource's state**; the cluster cannot re-derive them. When the state is
+lost (a deleted workspace, an overwritten local state):
+
+- Do **not** re-apply the same config as a fresh resource: it re-proves
+  from scratch and then refuses to promote, because production still
+  holds the old change's marker.
+- Recover manually instead: read the marker on the machine
+  (`cat /var/lib/proven-change/marker`) — it holds the old proof_id — and
+  find the rollback point on the cluster by its label:
+  `vx point list` filtered for `proven-change=rollback` (helpers carry
+  `proven-change=fork`). Keep or remove what you find deliberately; a
+  resource that no longer exists will never clean it up.
+- The recovery is manual by design: a proof that could be re-derived from
+  the cluster would also be forgeable from the cluster.
+
+### A point is not a backup; restore is fork + rewire
+
+A rollback point is a frozen photograph of one instant — a way out of one
+failed change, not a backup regime. There is no in-place restore: a
+machine cannot be rewound onto a point's state. Rolling back means
+forking a new machine from the point (virtax_machine with `point_id` and
+a copy of the point's boot disk) and rewiring whatever reached the old
+machine — hosts (virtax_host `machine_id`), public ports
+(virtax_public_port `machine_id`) — to the fork, then retiring the old
+machine. Plan the rewire before you need it: a rollback under pressure is
+the wrong moment to discover which names pointed where.
+
+### Timeouts
+
+The agent on the workshop fork gets **8 minutes** (`agent_command` runs
+under this bound; a run that has not finished by then fails the create).
+The change script plus check get **10 minutes** on each fork and in
+production. A change whose script legitimately needs longer cannot be
+proven by this resource — split it.
 
 ## Honest limits
 

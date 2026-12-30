@@ -2,9 +2,11 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -365,3 +367,221 @@ func TestProvenTornMarkerIsRetryable(t *testing.T) {
 		t.Error("no done stamp after the torn-marker retry")
 	}
 }
+
+// --- Read drift detection -------------------------------------------------
+//
+// Read verifies what a promoted change still stands on and reports every
+// gap as drift: a warning or error diagnostic, never a silent state.
+
+// runProvenRead runs one Read over the given state, returning the state and
+// the diagnostics (the state the read left, so a test can assert nothing
+// was dropped).
+func runProvenRead(t *testing.T, c client.Client, state provenChangeModel) (provenChangeModel, diag.Diagnostics) {
+	t.Helper()
+	ctx := context.Background()
+	r := &provenChangeResource{}
+	sch := schemaOf(t, r)
+	configure(t, r, c)
+	st := tfsdk.State{Schema: sch}
+	if diags := st.Set(ctx, state); diags.HasError() {
+		t.Fatalf("state: %v", diags)
+	}
+	resp := &resource.ReadResponse{State: st}
+	r.Read(ctx, resource.ReadRequest{State: st}, resp)
+	var out provenChangeModel
+	if resp.State.Raw.IsNull() {
+		return out, resp.Diagnostics
+	}
+	if diags := resp.State.Get(ctx, &out); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	return out, resp.Diagnostics
+}
+
+// diagWarnings reports whether a warning diagnostic's summary contains substr.
+func diagWarnings(d diag.Diagnostics, substr string) bool {
+	for _, w := range d.Warnings() {
+		if strings.Contains(w.Summary(), substr) {
+			return true
+		}
+	}
+	return false
+}
+
+// A promoted change whose rollback point was removed out of band reads as
+// drift — a warning — and the state stays: destroy keeps its cleanup duty,
+// and the way out is gone must be visible, not silent.
+func TestProvenReadDriftReportsGoneRollbackPoint(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+
+	// The rollback point disappears out of band (removed with vx).
+	f.mu.Lock()
+	delete(f.points, out.RollbackPointID.ValueString())
+	f.mu.Unlock()
+
+	_, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Rollback point is gone") {
+		t.Errorf("diagnostics = %v, want a rollback-point-gone warning", diags)
+	}
+}
+
+// A promoted change whose marker was wiped from production reads as drift.
+func TestProvenReadDriftReportsGoneMarker(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+	fs.put(machineID, provenMarkerPath, "")
+	fs.put(machineID, provenMarkerPath+".done", "")
+
+	_, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Promotion marker is gone") {
+		t.Errorf("diagnostics = %v, want a marker-gone warning", diags)
+	}
+}
+
+// A marker holding another change's proof reads as drift, not as this
+// change being fine.
+func TestProvenReadDriftReportsAnotherChangesMarker(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+	fs.put(machineID, provenMarkerPath, "otherproof00")
+
+	_, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Promotion marker holds another change") {
+		t.Errorf("diagnostics = %v, want an another-marker warning", diags)
+	}
+}
+
+// A promoted change whose completion stamp is missing (or names another
+// proof) reads as an unfinished promotion — drift the next approved apply
+// picks up.
+func TestProvenReadDriftReportsMissingStamp(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+	fs.put(machineID, provenMarkerPath+".done", "")
+
+	_, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Promotion stamp does not hold the proof") {
+		t.Errorf("diagnostics = %v, want a stamp warning", diags)
+	}
+}
+
+// A promoted change with everything in place reads clean: no warnings at
+// all, so drift is never drowned in noise.
+func TestProvenReadCleanIsClean(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+
+	_, diags := runProvenRead(t, c, out)
+	if len(diags.Warnings()) != 0 || diags.HasError() {
+		t.Errorf("diagnostics = %v, want a clean read", diags)
+	}
+}
+
+// The machine going away must not silently orphan the change's rollback
+// point and helper leftovers: the state stays (so destroy retries the
+// cleanup) and the diagnostic names the way out — the labels to look for.
+func TestProvenReadMachineGoneWarnsWithCleanupPath(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+
+	// The production machine is removed out of band. The rollback point
+	// stays: that is exactly what must not be orphaned silently.
+	f.mu.Lock()
+	delete(f.machines, machineID)
+	f.mu.Unlock()
+
+	got, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Machine gone") {
+		t.Errorf("diagnostics = %v, want a machine-gone warning", diags)
+	}
+	if !strings.Contains(strings.Join(warningTexts(diags), " "), "proven-change=rollback") {
+		t.Errorf("the machine-gone warning must name the labels to look for; got %v", diags)
+	}
+	if got.ID.ValueString() != out.ID.ValueString() {
+		t.Errorf("the state was dropped by the machine-gone read; it must stay so destroy still removes the point")
+	}
+	if _, ok := f.points[out.RollbackPointID.ValueString()]; !ok {
+		t.Error("rollback point vanished from the cluster during the machine-gone read")
+	}
+}
+
+// warningTexts joins every warning's summary and detail.
+func warningTexts(d diag.Diagnostics) []string {
+	out := []string{}
+	for _, w := range d.Warnings() {
+		out = append(out, w.Summary(), w.Detail())
+	}
+	return out
+}
+
+// --- Delete ordering -------------------------------------------------------
+//
+// The production files (marker, stamp, script) go last, and only when the
+// rollback point and every helper leftover came off the cluster.
+
+// deleteFailRemover fails RemovePoint (the rollback point's removal).
+type deleteFailRemover struct {
+	client.Client
+	removeErr error
+	calls     int
+}
+
+func (c *deleteFailRemover) RemovePoint(ctx context.Context, id string) error {
+	c.calls++
+	if c.removeErr != nil {
+		return c.removeErr
+	}
+	return c.Client.RemovePoint(ctx, id)
+}
+
+// A destroy whose rollback-point removal fails keeps the production files:
+// the marker is what stops a second promotion while the rollback record
+// may still be alive.
+func TestProvenDestroyFailedCleanupKeepsProductionFiles(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+
+	cw := &deleteFailRemover{Client: c, removeErr: fmt.Errorf("point removal refused")}
+	diags := runProvenDeleteClient(t, cw, out)
+	if !diags.HasError() {
+		t.Fatal("destroy reported no error, want the failed cleanup reported")
+	}
+	if got := fs.file(machineID, provenMarkerPath); got != out.ProofID.ValueString() {
+		t.Errorf("marker = %q after a failed-cleanup destroy, want it kept", got)
+	}
+	if got := fs.file(machineID, provenMarkerPath+".done"); got == "" {
+		t.Error("done stamp gone after a failed-cleanup destroy, want it kept")
+	}
+	if got := fs.file(machineID, provenScriptPath); got == "" {
+		t.Error("staged script gone after a failed-cleanup destroy, want it kept")
+	}
+	// The rollback point survived too (the removal failed).
+	if _, ok := f.points[out.RollbackPointID.ValueString()]; !ok {
+		t.Error("rollback point is gone after the failed removal, want it kept for the retry")
+	}
+}
+
+// A successful destroy still removes the production files (the existing
+// order holds, now after a fully successful cleanup).

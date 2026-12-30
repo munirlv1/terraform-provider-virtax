@@ -1073,13 +1073,78 @@ func (r *provenChangeResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 	// The change lives in this state and in the marker the promotion wrote
-	// on production; the cluster holds no object of its own. The one thing a
-	// read learns is whether the production machine is still there: gone
-	// means the change can neither be promoted nor rolled back, and the
-	// resource leaves state so Terraform plans a fresh capture.
+	// on production; the cluster holds no object of its own. The read
+	// verifies what a promoted change still stands on — the machine, the
+	// rollback point, the marker and its stamp — and reports everything
+	// that no longer holds as drift. Drift never reads as a clean bill:
+	// these are diagnostics, and the state stays so destroy keeps its
+	// cleanup duties.
 	if _, err := r.client.GetMachine(ctx, state.MachineID.ValueString()); gone(err) {
-		resp.State.RemoveResource(ctx)
+		// The machine is gone: the change can neither be promoted nor run
+		// again, but its rollback point and helper leftovers still hold on
+		// the cluster. Dropping the state here would orphan them silently —
+		// no owner, no retry — so the state stays and the diagnostic names
+		// the way out: destroy this resource (its destroy removes the point
+		// and retries the leftovers), or find what survived by its labels.
+		resp.Diagnostics.AddWarning("Machine gone",
+			fmt.Sprintf("the machine this change was proven against (%s) no longer exists; the change can "+
+				"neither be promoted nor re-run. Its rollback point and any helper leftovers still hold on "+
+				"the cluster. Destroy this resource to remove them (a failed removal is retried by the next "+
+				"destroy), or find them on the cluster by their labels proven-change=rollback and "+
+				"proven-change=fork.", state.MachineID.ValueString()))
 		return
+	}
+	// A promoted change's rollback point is the way out of a failed run: its
+	// vanishing out of band is drift, not a quiet downgrade of the record.
+	if state.Status.ValueString() == provenStatusPromoted && !state.RollbackPointID.IsNull() {
+		if _, err := r.client.GetPoint(ctx, state.RollbackPointID.ValueString()); gone(err) {
+			resp.Diagnostics.AddWarning("Rollback point is gone",
+				fmt.Sprintf("the rollback point %s of this promoted change no longer exists: the way out of a "+
+					"failed production run is gone with it. The point may have been removed out of band; this "+
+					"resource's state still names it.", state.RollbackPointID.ValueString()))
+		}
+	}
+	if state.ProofID.ValueString() == "" {
+		// Nothing proven yet (a state a failed create left): the marker holds
+		// nothing of this change's, so there is no drift to look for.
+		return
+	}
+	marker, err := readMarker(ctx, r.client, state.MachineID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Read promotion marker failed", err.Error())
+		return
+	}
+	if marker == "" {
+		if state.Status.ValueString() == provenStatusPromoted {
+			resp.Diagnostics.AddWarning("Promotion marker is gone",
+				"production no longer holds this change's promotion marker: the record that the run happened "+
+					"and passed is gone. A different change can now promote without this one being cleared, "+
+					"and this resource cannot verify its promotion any more.")
+		}
+		return
+	}
+	if marker != state.ProofID.ValueString() {
+		resp.Diagnostics.AddWarning("Promotion marker holds another change",
+			fmt.Sprintf("production holds the promotion marker %q, not this change's proof %q: another change "+
+				"was promoted after this one (or the marker was moved). This resource cannot promote again "+
+				"while that marker stands.", marker, state.ProofID.ValueString()))
+		return
+	}
+	// This change's marker stands. A promoted change's stamp beside it must
+	// say the run completed; anything else is a promotion whose record is
+	// unfinished, which the next approved apply picks up.
+	if state.Status.ValueString() == provenStatusPromoted {
+		stamp, derr := readDoneStamp(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done")
+		if derr != nil {
+			resp.Diagnostics.AddError("Read promotion marker failed", derr.Error())
+			return
+		}
+		if stamp != state.ProofID.ValueString() {
+			resp.Diagnostics.AddWarning("Promotion stamp does not hold the proof",
+				"production holds this change's marker but its completion stamp is missing or names another "+
+					"proof: the recorded promotion is unfinished. The next approved apply runs the script again "+
+					"— or, when the machine holds its run proof, writes the stamp without a second run.")
+		}
 	}
 }
 
@@ -1582,14 +1647,23 @@ func (r *provenChangeResource) Delete(ctx context.Context, req resource.DeleteRe
 	if cleanup != nil {
 		resp.Diagnostics.AddError("Destroy cleanup incomplete", cleanup.Error()+
 			" — the remaining machines or points carry the labels proven-change=fork or proven-change=rollback; remove them with virtax_machine and virtax_point.")
+		// The production files stay this apply: marker, stamp and script are
+		// the last things to go, and they go only when the cluster-side
+		// cleanup above held. Removing them now would tell the next apply
+		// "no promotion stands here" while its rollback point and helpers
+		// may still be alive — the next apply would then run the script on a
+		// production whose rollback record this destroy failed to remove.
+		// The files are read-only records; a failed cleanup retries them.
+		return
 	}
-	// The promotion's files come off production last: the marker, its done
-	// stamp and the staged script. Only a marker naming this script's own
-	// proof_id is this change's — another change's marker (and the stamp
-	// beside it) belongs to that change's resource and stays. A failed read
-	// or a failed removal is a warning: destroy must not strand the
-	// leftover/rollback cleanup it already did, and the label hunt above
-	// names what survived.
+	// The promotion's files come off production last, only after the
+	// rollback point and every helper leftover were removed: the marker is
+	// what stops a second promotion while the rollback record lives. Only a
+	// marker naming this script's own proof_id is this change's — another
+	// change's marker (and the stamp beside it) belongs to that change's
+	// resource and stays. A failed read or a failed removal is a warning:
+	// destroy must not strand the leftover/rollback cleanup it already did,
+	// and the label hunt above names what survived.
 	if state.ProofID.ValueString() != "" && !state.MachineID.IsNull() {
 		r.cleanupProductionFiles(ctx, &resp.Diagnostics, state.MachineID.ValueString(), state.ProofID.ValueString())
 	}
