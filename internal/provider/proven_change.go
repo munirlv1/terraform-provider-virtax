@@ -147,21 +147,24 @@ func (r *provenChangeResource) Schema(_ context.Context, _ resource.SchemaReques
 			},
 			"task": schema.StringAttribute{
 				Required:      true,
+				Sensitive:     true,
 				Validators:    []validator.String{nonEmptyString{hint: "what the agent should accomplish"}},
 				PlanModifiers: replace,
-				Description:   "The change task, given to the agent on stdin. Describe the wanted end state, in the language of the check.",
+				Description:   "The change task, given to the agent on stdin. Describe the wanted end state, in the language of the check. Sensitive: a task often names internal hosts, paths or credentials' locations.",
 			},
 			"agent_command": schema.StringAttribute{
 				Required:      true,
+				Sensitive:     true,
 				Validators:    []validator.String{nonEmptyString{hint: "how the provider starts the agent"}},
 				PlanModifiers: replace,
 				Description:   "The command the provider runs on fork A through sh -c, with the task on stdin followed by the agent's credentials (the LLM key and the SSH key, on their own lines after a credentials marker). It must write the change script to /root/change-artifacts/change.sh and exit 0.",
 			},
 			"check": schema.StringAttribute{
 				Required:      true,
+				Sensitive:     true,
 				Validators:    []validator.String{nonEmptyString{hint: "how the provider tells the wanted end state from a careless change"}},
 				PlanModifiers: replace,
-				Description:   "The check, run through sh -c after the change script on every fork and in production. It must be read-only, exit 0 when the machine holds the wanted end state, and say on stdout what is wrong when it does not.",
+				Description:   "The check, run through sh -c after the change script on every fork and in production. It must be read-only, exit 0 when the machine holds the wanted end state, and say on stdout what is wrong when it does not. Sensitive: it names the internals the wanted end state lives in.",
 			},
 			"approve": schema.StringAttribute{
 				Optional:    true,
@@ -170,7 +173,8 @@ func (r *provenChangeResource) Schema(_ context.Context, _ resource.SchemaReques
 			},
 			"script": schema.StringAttribute{
 				Computed:    true,
-				Description: "The change script exactly as it ran on the clean fork and in production, the thing a human reads before approving. Null until one is proven.",
+				Sensitive:   true,
+				Description: "The change script exactly as it ran on the clean fork and in production, the thing a human reads before approving. Null until one is proven. Sensitive: the script may embed paths, hosts or secrets it read from the machine.",
 			},
 			"proof_id": schema.StringAttribute{
 				Computed:    true,

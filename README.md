@@ -1,5 +1,13 @@
 # terraform-provider-virtax
 
+> **Unofficial community provider.** Not affiliated with, endorsed by, or
+> produced by virtax's developers; "virtax" is used to describe what the
+> provider manages. It tracks the cluster's public control API and is
+> verified against virtax **0.1.26** (older clusters warn at configure
+> time). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> is a plain gRPC plugin and nothing in it is Terraform-specific, but the
+> CI matrix and the registry listing only cover Terraform.
+
 [![CI](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml/badge.svg)](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/munirlv1/terraform-provider-virtax?sort=semver)](https://github.com/munirlv1/terraform-provider-virtax/releases/latest)
 [![Registry](https://img.shields.io/badge/registry-munirlv1%2Fvirtax-844FBA?logo=terraform)](https://registry.terraform.io/providers/munirlv1/virtax)
@@ -7,6 +15,28 @@
 
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-light.svg#gh-light-mode-only)
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-dark.svg#gh-dark-mode-only)
+
+## Contents
+
+- [This AI agent has root. Just not on production.](#this-ai-agent-has-root-just-not-on-production)
+- [The problem](#the-problem)
+- [What this provider is](#what-this-provider-is)
+- [Quickstart](#quickstart)
+- [Fork a machine from a point](#fork-a-machine-from-a-point)
+- [Demo](#demo)
+- [Hackathon scope and verification](#hackathon-scope-and-verification)
+- [Architecture](#architecture)
+- [Importing existing resources](#importing-existing-resources)
+- [Resources](#resources)
+- [Secrets, registry credentials, SSH keys](#secrets-registry-credentials-ssh-keys)
+- [Pins, resize, and import by name](#pins-resize-and-import-by-name)
+- [Performance](#performance)
+- [Data sources](#data-sources)
+- [Example stacks](#example-stacks)
+- [Packaging](#packaging)
+- [Limitations](#limitations)
+- [Development](#development)
+- [License](#license)
 
 ## This AI agent has root. Just not on production.
 
@@ -69,7 +99,11 @@ key, or the network by using a deterministic TEST AGENT; swap its
 - **The proof is only as good as the check.** proven_change proves that the
   script's change passed this one `check` on forks and in production —
   nothing more. A loose check makes a hollow proof; writing a check that can
-  only pass on the wanted end state is the human's part of the deal.
+  only pass on the wanted end state is the human's part of the deal. The
+  full honest-limits list — script can manipulate the check, external
+  payloads the proof does not bind, snapshots as untrusted agent input, no
+  proof expiry — is in
+  [`docs/resources/proven_change.md`](docs/resources/proven_change.md#honest-limits).
 - **Forks carry the machine's secrets.** A fork boots from a copy of the
   point, so whatever the target machine holds rides along on every fork.
   That is why the demo stack proves on a throwaway replica — a bare alpine
@@ -138,13 +172,17 @@ objects by `id` or by `name`.
 ## Quickstart
 
 Prerequisite: a running virtax cluster you can reach, with an API key
-(`vx key create`, or the operator key). Terraform 1.5+.
+(`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
+The provider is verified against virtax **0.1.26**; older clusters warn at
+configure time.
 
 ```hcl
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }

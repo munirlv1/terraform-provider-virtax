@@ -1,3 +1,13 @@
+terraform {
+  required_version = ">= 1.5.0"
+  required_providers {
+    virtax = {
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
+    }
+  }
+}
+
 # The change to prove. The ids are placeholders: give real ones (from your
 # cluster) to apply, validate alone passes without.
 resource "virtax_machine" "web" {

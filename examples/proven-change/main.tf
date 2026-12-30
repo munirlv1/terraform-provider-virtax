@@ -10,9 +10,11 @@
 # marker file the check reads.
 
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }

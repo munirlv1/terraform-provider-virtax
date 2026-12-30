@@ -172,21 +172,25 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"command": schema.ListAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
 				PlanModifiers: []planmodifier.List{
 					requiresReplaceUnlessEmpty{},
 				},
-				Description: "Command to run inside an oci machine, over what its image says.",
+				Description: "Command to run inside an oci machine, over what its image says. Sensitive: a command line often carries hosts, paths or connection strings.",
 			},
 			"args": schema.ListAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
 				PlanModifiers: []planmodifier.List{
 					requiresReplaceUnlessEmpty{},
 				},
+				Description: "Arguments for the command. Sensitive for the same reason: arguments often carry hosts, tokens or paths.",
 			},
 			"env": schema.MapAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
 				Validators:  []validator.Map{envVarName{}},
 				PlanModifiers: []planmodifier.Map{
@@ -194,7 +198,9 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 				Description: "Environment variables for an oci machine. Names must be valid environment " +
 					"variable names (start with a letter or _, then letters, digits, _): the cluster " +
-					"stores anything, but nothing else is usable as $NAME inside the machine.",
+					"stores anything, but nothing else is usable as $NAME inside the machine. Sensitive: " +
+					"values may carry tokens; store-managed secrets (env_secret, secret_files) are the " +
+					"stronger path and never enter the provider's state.",
 			},
 			"env_secret": schema.MapAttribute{
 				Optional:    true,
