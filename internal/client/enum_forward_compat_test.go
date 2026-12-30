@@ -99,12 +99,19 @@ func TestToDiskArchitectureUnknown(t *testing.T) {
 }
 
 func TestToPointKindUnknown(t *testing.T) {
-	p := toPoint(&machinepb.Point{Shape: &machinepb.Shape{Kind: machinepb.Kind(4)}})
+	p, err := toPoint(&machinepb.Point{Shape: &machinepb.Shape{Kind: machinepb.Kind(4)}})
+	if err != nil {
+		t.Fatalf("toPoint: %v", err)
+	}
 	if p.Kind != "unknown(4)" {
 		t.Fatalf("point kind = %q, want unknown(4)", p.Kind)
 	}
-	if got := toPoint(&machinepb.Point{Shape: &machinepb.Shape{Kind: machinepb.Kind_KIND_OCI}}).Kind; got != "oci" {
-		t.Errorf("oci point kind = %q", got)
+	p, err = toPoint(&machinepb.Point{Shape: &machinepb.Shape{Kind: machinepb.Kind_KIND_OCI}})
+	if err != nil {
+		t.Fatalf("toPoint: %v", err)
+	}
+	if p.Kind != "oci" {
+		t.Errorf("oci point kind = %q", p.Kind)
 	}
 }
 

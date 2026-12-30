@@ -82,7 +82,11 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 		Phase: phase, WantedPhase: wanted,
 		On: p.GetOn(), FromPoint: p.GetFrom(), Waiting: p.GetWaiting(),
 	}
-	m.Inside = insideFromProto(p.GetInside())
+	inside, err := insideFromProto(p.GetInside())
+	if err != nil {
+		return nil, fmt.Errorf("machine %s: %w", p.GetId(), err)
+	}
+	m.Inside = inside
 	if shape := p.GetShape(); shape != nil {
 		m.CPUs = shape.GetCpus()
 		m.MemoryBytes = shape.GetMemory()
@@ -118,10 +122,13 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 }
 
 // insideFromProto reads back what the cluster says the machine runs. A nil
-// Inside (an efi machine) answers nil.
-func insideFromProto(in *machinepb.Inside) *Inside {
+// Inside (an efi machine) answers nil. An env value or secret-file variant
+// the protos do not define is an error, not a skipped entry: a read that
+// dropped one would plan an update that overwrites the machine's real
+// environment.
+func insideFromProto(in *machinepb.Inside) (*Inside, error) {
 	if in == nil {
-		return nil
+		return nil, nil
 	}
 	out := &Inside{EnvFrom: in.GetEnvironment().GetEnvFrom()}
 	if run := in.GetRun(); run != nil {
@@ -135,6 +142,8 @@ func insideFromProto(in *machinepb.Inside) *Inside {
 				out.Env[k] = EnvValue{Value: val.Value}
 			case *machinepb.EnvValue_Secret:
 				out.Env[k] = EnvValue{Secret: &SecretRef{Store: val.Secret.GetStore(), Name: val.Secret.GetName()}}
+			default:
+				return nil, fmt.Errorf("environment variable %s is of a kind this provider does not know; upgrade the provider to read it", k)
 			}
 		}
 	}
@@ -149,7 +158,7 @@ func insideFromProto(in *machinepb.Inside) *Inside {
 		}
 		out.Files = append(out.Files, file)
 	}
-	return out
+	return out, nil
 }
 
 // egressFromProto maps the cluster's egress policy. It is fail-closed at
@@ -220,22 +229,29 @@ func egressFromProto(e *machinepb.Egress, name string) (*Egress, error) {
 	}
 }
 
-func egressToProto(e *Egress) *machinepb.Egress {
+func egressToProto(e *Egress) (*machinepb.Egress, error) {
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 	if e.Everything != nil {
-		return &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: *e.Everything}}
+		return &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: *e.Everything}}, nil
 	}
 	rules := &machinepb.Rules{Rules: make([]*machinepb.Rule, 0, len(e.Rules))}
-	for _, r := range e.Rules {
+	for i, r := range e.Rules {
 		rule := &machinepb.Rule{To: r.To}
-		if r.Action == "deny" {
+		switch r.Action {
+		case "deny":
 			rule.Action = machinepb.Rule_ACTION_DENY
-		} else {
+		case "allow":
 			rule.Action = machinepb.Rule_ACTION_ALLOW
+		default:
+			// Anything else would send a rule the cluster reads as ALLOW
+			// (the proto's zero) — the opposite of what was asked.
+			return nil, fmt.Errorf("egress rule %d has unknown action %q; want allow or deny", i, r.Action)
 		}
 		switch r.Protocol {
+		case "":
+			// No protocol: the rule matches every protocol.
 		case "tcp":
 			proto := machinepb.Rule_PROTOCOL_TCP
 			rule.Protocol = &proto
@@ -245,19 +261,24 @@ func egressToProto(e *Egress) *machinepb.Egress {
 		case "icmp":
 			proto := machinepb.Rule_PROTOCOL_ICMP
 			rule.Protocol = &proto
+		default:
+			return nil, fmt.Errorf("egress rule %d has unknown protocol %q; want tcp, udp, icmp, or none for every protocol", i, r.Protocol)
 		}
 		for _, pr := range r.Ports {
-			if pr.IsSpan {
+			switch {
+			case pr.IsSpan:
 				rule.Ports = append(rule.Ports, &machinepb.PortOrRange{PortOrRange: &machinepb.PortOrRange_Ports{
 					Ports: &machinepb.PortRange{From: pr.From, To: pr.To},
 				}})
-			} else {
+			case pr.Port != 0:
 				rule.Ports = append(rule.Ports, &machinepb.PortOrRange{PortOrRange: &machinepb.PortOrRange_Port{Port: pr.Port}})
+			default:
+				return nil, fmt.Errorf("egress rule %d has a port entry that names no port; want a port, or a from-to span", i)
 			}
 		}
 		rules.Rules = append(rules.Rules, rule)
 	}
-	return &machinepb.Egress{Egress: &machinepb.Egress_Rules{Rules: rules}}
+	return &machinepb.Egress{Egress: &machinepb.Egress_Rules{Rules: rules}}, nil
 }
 
 // sizeWithMost builds the machine size, setting the grow ceiling (most) when
@@ -312,7 +333,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		if spec.Environment != nil {
 			// The full environment (literal and secret variables, store-wide
 			// variables, secret files) goes in the direct OCI create request.
-			inside.Environment = spec.Environment.toProto()
+			envProto, err := spec.Environment.toProto()
+			if err != nil {
+				return nil, fmt.Errorf("create machine: %w", err)
+			}
+			inside.Environment = envProto
 		} else if len(spec.Env) > 0 {
 			env := make(map[string]*machinepb.EnvValue, len(spec.Env))
 			for k, v := range spec.Env {
@@ -333,10 +358,14 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		req.On = &spec.On
 	}
 	if spec.NetworkID != "" {
+		egress, err := egressToProto(spec.Egress)
+		if err != nil {
+			return nil, fmt.Errorf("create machine: %w", err)
+		}
 		req.Devices = []*machinepb.Device{{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
 			Name:    "net0",
 			Network: spec.NetworkID,
-			Egress:  egressToProto(spec.Egress),
+			Egress:  egress,
 		}}}}
 	}
 	if !waitRunning {
@@ -762,7 +791,11 @@ func (c *grpcClient) UpdateMachine(ctx context.Context, id string, d Described) 
 }
 
 func (c *grpcClient) SetMachineEgress(ctx context.Context, id, netName string, egress *Egress) (*Machine, error) {
-	req := &machinectlpb.EgressRequest{Machine: id, Net: netName, Egress: egressToProto(egress)}
+	proto, err := egressToProto(egress)
+	if err != nil {
+		return nil, fmt.Errorf("set machine egress on %s: %w", id, err)
+	}
+	req := &machinectlpb.EgressRequest{Machine: id, Net: netName, Egress: proto}
 	return getOneE(ctx, "set machine egress", grpcCall(c.machines.Egress), req, toMachine)
 }
 

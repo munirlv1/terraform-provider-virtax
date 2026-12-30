@@ -186,7 +186,7 @@ func envRef(v EnvValue) *machinepb.EnvValue {
 	return &machinepb.EnvValue{EnvValue: &machinepb.EnvValue_Value{Value: v.Value}}
 }
 
-func (e MachineEnvironment) toProto() *machinepb.Environment {
+func (e MachineEnvironment) toProto() (*machinepb.Environment, error) {
 	out := &machinepb.Environment{EnvFrom: e.EnvFrom}
 	if len(e.Env) > 0 {
 		out.Env = make(map[string]*machinepb.EnvValue, len(e.Env))
@@ -194,24 +194,32 @@ func (e MachineEnvironment) toProto() *machinepb.Environment {
 			out.Env[k] = envRef(v)
 		}
 	}
-	for _, f := range e.Files {
+	for i, f := range e.Files {
 		sf := &machinepb.SecretFile{Path: f.Path, Secret: secretRef(f.Secret)}
 		if f.Mode != "" {
-			if m, err := strconv.ParseUint(f.Mode, 8, 32); err == nil {
-				mm := uint32(m)
-				sf.Mode = &mm
+			m, err := strconv.ParseUint(f.Mode, 8, 32)
+			if err != nil {
+				// Silently dropping the mode would mount the file with the
+				// cluster's default permissions instead of the asked ones.
+				return nil, fmt.Errorf("secret file %d (%s) has mode %q, which is not octal such as 0400", i, f.Path, f.Mode)
 			}
+			mm := uint32(m)
+			sf.Mode = &mm
 		}
 		if f.User != "" {
 			sf.User = &f.User
 		}
 		out.Files = append(out.Files, sf)
 	}
-	return out
+	return out, nil
 }
 
 func (c *grpcClient) SetMachineEnvironment(ctx context.Context, id string, env MachineEnvironment) (*Machine, error) {
+	envProto, err := env.toProto()
+	if err != nil {
+		return nil, fmt.Errorf("set machine environment on %s: %w", id, err)
+	}
 	return getOneE(ctx, "set machine environment", grpcCall(c.insides.Environment), &insidepb.EnvironmentRequest{
-		Machine: id, Environment: env.toProto(),
+		Machine: id, Environment: envProto,
 	}, toMachine)
 }

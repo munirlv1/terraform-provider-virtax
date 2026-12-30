@@ -17,7 +17,14 @@ func TestEnvironmentRoundTrip(t *testing.T) {
 			{Path: "/run/secrets/k", Secret: SecretRef{Store: "sto_1", Name: "K"}, Mode: "0400", User: "nginx"},
 		},
 	}
-	out := insideFromProto(&machinepb.Inside{Environment: in.toProto()})
+	envProto, err := in.toProto()
+	if err != nil {
+		t.Fatalf("toProto: %v", err)
+	}
+	out, err := insideFromProto(&machinepb.Inside{Environment: envProto})
+	if err != nil {
+		t.Fatalf("insideFromProto: %v", err)
+	}
 	if out.Env["PLAIN"].Value != "x" {
 		t.Errorf("plain env = %q, want x", out.Env["PLAIN"].Value)
 	}
