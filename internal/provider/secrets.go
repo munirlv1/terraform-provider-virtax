@@ -442,12 +442,29 @@ func (r *registryCredentialResource) Update(ctx context.Context, req resource.Up
 		value := plan.Username.ValueString()
 		username = &value
 	}
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now (see host Update).
+	var cfg registryCredentialModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	fresh, gerr := r.client.GetRegistryCredential(ctx, plan.ID.ValueString())
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update registry credential failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
 	c, err := r.client.UpdateRegistryCredential(ctx, plan.ID.ValueString(), username, password,
-		described)
+		*merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update registry credential failed", err.Error())
 		return

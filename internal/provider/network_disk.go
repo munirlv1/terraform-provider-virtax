@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -37,8 +38,13 @@ func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"id": idAttr(),
 			"range": schema.StringAttribute{
 				Optional:   true,
+				Computed:   true,
 				Validators: []validator.String{ipv4CIDR{}},
 				PlanModifiers: []planmodifier.String{
+					// The cluster answers the range it picked when the
+					// configuration omitted one; keeping it for unknown stops
+					// the picked value from diffing on later plans.
+					stringplanmodifier.UseStateForUnknown(),
 					stringplanmodifier.RequiresReplace(),
 				},
 				Description: "IPv4 block (address/prefix, e.g. 10.30.0.0/24) net devices on this " +
@@ -468,23 +474,46 @@ func (r *diskResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	// Reject a shrink before any RPC: metadata must not change on an
-	// update that is going to fail anyway.
-	if plan.SizeBytes.ValueInt64() < state.SizeBytes.ValueInt64() {
-		resp.Diagnostics.AddError("Disk cannot shrink",
-			"size_bytes is smaller than the disk; virtax disks only grow.")
+	// update that is going to fail anyway. The fresh size decides, not the
+	// possibly stale prior state: the disk may have grown out of band since
+	// the last refresh, and the cluster — not the state file — refuses.
+	fresh, gerr := r.client.GetDisk(ctx, plan.ID.ValueString())
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update disk failed", gerr.Error())
 		return
 	}
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	if plan.SizeBytes.ValueInt64() < int64(fresh.SizeBytes) {
+		resp.Diagnostics.AddError("Disk cannot shrink",
+			"size_bytes is smaller than the disk (which now holds "+fmt.Sprintf("%d", fresh.SizeBytes)+
+				" bytes out of band); virtax disks only grow.")
+		return
+	}
+	// The config carries what the user wrote: size_bytes beside a source is
+	// the size to grow to (only a configured size grows — plan-inherited
+	// sizes would grow on every unrelated update), and its described fields
+	// go on top of what the cluster holds, so an out-of-band rename or label
+	// edit is not reverted (see host Update).
+	var cfg diskModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	growTo := int64(0)
+	if !cfg.SizeBytes.IsNull() && !cfg.SizeBytes.IsUnknown() && cfg.SizeBytes.ValueInt64() > 0 {
+		growTo = cfg.SizeBytes.ValueInt64()
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, cfg.toClient(ctx, &resp.Diagnostics))
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), described)
+	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update disk failed", err.Error())
 		return
 	}
-	if plan.SizeBytes.ValueInt64() > int64(d.SizeBytes) {
-		next, growErr := r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(plan.SizeBytes.ValueInt64()))
+	if growTo > int64(d.SizeBytes) {
+		next, growErr := r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(growTo))
 		if next != nil {
 			d = next
 		}

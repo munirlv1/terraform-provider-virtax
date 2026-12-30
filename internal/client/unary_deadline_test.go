@@ -157,3 +157,45 @@ func TestUnaryDeadlineBoundsStalledGet(t *testing.T) {
 		t.Fatalf("call with its own deadline returned after %s, want ~50ms", elapsed)
 	}
 }
+
+// TestUnaryDeadlineBoundsStalledGetInsideWait guards call_timeout inside the
+// wait path: the wait's context carries the wait deadline, so a stalled Get
+// inside a wait must return at the wait's deadline — never earlier (a
+// shorter call_timeout must not cut a poll the wait itself bounds) and the
+// wait must keep polling after a stalled poll is cut.
+func TestUnaryDeadlineBoundsStalledGetInsideWait(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	machines := &stalledGetMachines{started: make(chan struct{}, 1)}
+	machinectlpb.RegisterMachineServer(srv, machines)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = lis.Close()
+	})
+
+	dialed, err := Dial(Config{Endpoint: lis.Addr().String(), WaitTimeout: 300 * time.Millisecond, CallTimeout: 5 * time.Minute})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	start := time.Now()
+	_, err = dialed.WaitMachinePhase(context.Background(), "mch_1", "running")
+	elapsed := time.Since(start)
+	// The wait's own deadline (300ms) bounds it, not the 5-minute call
+	// timeout and not never: the stalled poll inside the wait is cut by the
+	// wait deadline.
+	if status.Code(err) != codes.DeadlineExceeded && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want the wait deadline", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("wait with a stalled Get returned after %s, want the 300ms wait deadline", elapsed)
+	}
+	select {
+	case <-machines.started:
+	default:
+		t.Fatal("the wait's Get never reached the server")
+	}
+}

@@ -600,6 +600,29 @@ func namePtr(v types.String) *string {
 	return &name
 }
 
+// applyDescribed merges the plan's described fields onto a fresh remote
+// object: the plan's name (when configured) and its label/tag map win, the
+// cluster's current values fill everything the plan left unset. An update
+// built only from the plan would resend labels someone removed out of band
+// and revert a rename made after the plan; merged, the update carries what
+// the object actually holds plus what the configuration changed.
+func applyDescribed(fresh *client.Described, from client.Described) *client.Described {
+	if from.Name != nil {
+		fresh.Name = from.Name
+	}
+	if from.Labels != nil {
+		fresh.Labels = from.Labels
+	} else if fresh.Labels == nil {
+		fresh.Labels = map[string]string{}
+	}
+	if from.Tags != nil {
+		fresh.Tags = from.Tags
+	} else if fresh.Tags == nil {
+		fresh.Tags = []string{}
+	}
+	return fresh
+}
+
 func labelsValue(ctx context.Context, labels map[string]string) types.Map {
 	if len(labels) == 0 {
 		return types.MapNull(types.StringType)

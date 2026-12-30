@@ -227,11 +227,30 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	id := plan.ID.ValueString()
 	validateResolvedHost(plan, &resp.Diagnostics)
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now.
+	var cfg hostModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	h, err := r.client.UpdateHost(ctx, id, described)
+	// Read the object fresh: the update carries what it actually holds plus
+	// what the configuration changed.
+	fresh, gerr := r.client.GetHost(ctx, id)
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update host failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
+	h, err := r.client.UpdateHost(ctx, id, *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update host failed", err.Error())
 		return

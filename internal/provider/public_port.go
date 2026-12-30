@@ -228,12 +228,29 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	id := plan.ID.ValueString()
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now (see host Update).
+	var cfg publicPortModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	from := listStrings(ctx, plan.From, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.client.UpdatePort(ctx, id, described)
+	fresh, gerr := r.client.GetPort(ctx, id)
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update public port failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
+	p, err := r.client.UpdatePort(ctx, id, *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update public port failed", err.Error())
 		return

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -101,6 +102,7 @@ type partialHostClient struct {
 	client.Client
 	created   *client.Host
 	createErr error
+	fresh     *client.Host
 	updated   *client.Host
 	pointed   *client.Host
 	pointErr  error
@@ -109,12 +111,28 @@ type partialHostClient struct {
 	detach    bool
 }
 
+func (c *partialHostClient) GetHost(context.Context, string) (*client.Host, error) {
+	return c.fresh, nil
+}
+
 func (c *partialHostClient) CreateHost(context.Context, client.HostSpec) (*client.Host, error) {
 	return c.created, c.createErr
 }
 
 func (c *partialHostClient) UpdateHost(context.Context, string, client.Described) (*client.Host, error) {
 	return c.updated, nil
+}
+
+// updateCapture is a wrapping client that records the described an Update
+// actually sent, for merge assertions.
+type updateCapture struct {
+	client.Client
+	sent *client.Described
+}
+
+func (c updateCapture) UpdateHost(ctx context.Context, id string, d client.Described) (*client.Host, error) {
+	*c.sent = d
+	return c.Client.UpdateHost(ctx, id, d)
 }
 
 func (c *partialHostClient) PointHost(context.Context, string, string, uint32) (*client.Host, error) {
@@ -141,6 +159,10 @@ func TestHostUpdatePointErrorWritesBestKnownState(t *testing.T) {
 			ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "new",
 			MachineID: "mch_old", Port: 80, Ready: true, Resolves: true,
 		},
+		fresh: &client.Host{
+			ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "old",
+			MachineID: "mch_old", Port: 80, Ready: true, Resolves: true,
+		},
 		pointErr: errors.New("injected point failure"),
 	}
 	got, resp := runPartialUpdate(t, &hostResource{}, stub, prior, plan)
@@ -165,6 +187,10 @@ func TestHostUpdateDetachErrorWritesBestKnownState(t *testing.T) {
 	stub := &partialHostClient{
 		updated: &client.Host{
 			ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "new",
+			MachineID: "mch_old", Port: 80, Ready: true, Resolves: true,
+		},
+		fresh: &client.Host{
+			ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "old",
 			MachineID: "mch_old", Port: 80, Ready: true, Resolves: true,
 		},
 		detachErr: errors.New("injected detach failure"),
@@ -264,6 +290,7 @@ type partialDiskClient struct {
 	client.Client
 	created   *client.Disk
 	createErr error
+	fresh     *client.Disk
 	updated   *client.Disk
 	grown     *client.Disk
 	growErr   error
@@ -272,6 +299,10 @@ type partialDiskClient struct {
 	unpinned  *client.Disk
 	unpinErr  error
 	unpin     bool
+}
+
+func (c *partialDiskClient) GetDisk(context.Context, string) (*client.Disk, error) {
+	return c.fresh, nil
 }
 
 func (c *partialDiskClient) CreateDisk(context.Context, client.DiskSource, client.Described) (*client.Disk, error) {
@@ -308,6 +339,7 @@ func diskPartialUpdateModels(ctx context.Context) (diskModel, diskModel) {
 func TestDiskUpdateGrowErrorWritesBestKnownState(t *testing.T) {
 	prior, plan := diskPartialUpdateModels(context.Background())
 	stub := &partialDiskClient{
+		fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
 		updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
 		growErr: errors.New("injected grow failure"),
 	}
@@ -322,6 +354,7 @@ func TestDiskUpdatePinErrorRetainsConfirmedGrowth(t *testing.T) {
 	prior, plan := diskPartialUpdateModels(context.Background())
 	plan.Pinned = types.BoolValue(true)
 	stub := &partialDiskClient{
+		fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
 		updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
 		grown:   &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 200, Ready: true, Architecture: "x86_64"},
 		pinErr:  errors.New("injected pin failure"),
@@ -342,6 +375,7 @@ func TestDiskUpdateUnpinErrorWritesBestKnownState(t *testing.T) {
 	plan.Name = types.StringValue("new")
 	plan.Pinned = types.BoolValue(false)
 	stub := &partialDiskClient{
+		fresh:    &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64", Pinned: true},
 		updated:  &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true, Architecture: "x86_64", Pinned: true},
 		unpinErr: errors.New("injected unpin failure"),
 	}
@@ -357,11 +391,16 @@ func TestDiskUpdateUnpinErrorWritesBestKnownState(t *testing.T) {
 
 type partialPublicPortClient struct {
 	client.Client
+	fresh    *client.PublicPort
 	updated  *client.PublicPort
 	routed   *client.PublicPort
 	routeErr error
 	allowed  *client.PublicPort
 	allowErr error
+}
+
+func (c *partialPublicPortClient) GetPort(context.Context, string) (*client.PublicPort, error) {
+	return c.fresh, nil
 }
 
 func (c *partialPublicPortClient) UpdatePort(context.Context, string, client.Described) (*client.PublicPort, error) {
@@ -401,7 +440,7 @@ func TestPublicPortUpdateRouteErrorWritesBestKnownState(t *testing.T) {
 	prior, plan, oldRemote, _ := publicPortPartialUpdateModels(ctx)
 	updated := *oldRemote
 	updated.Name = "new"
-	stub := &partialPublicPortClient{updated: &updated, routeErr: errors.New("injected route failure")}
+	stub := &partialPublicPortClient{fresh: oldRemote, updated: &updated, routeErr: errors.New("injected route failure")}
 	got, resp := runPartialUpdate(t, &publicPortResource{}, stub, prior, plan)
 	requirePartialUpdateError(t, resp, "Route public port failed")
 	if got.Name.ValueString() != "new" || got.MachineID.ValueString() != "mch_old" || got.TargetPort.ValueInt64() != 80 {
@@ -418,6 +457,7 @@ func TestPublicPortUpdateAllowErrorRetainsConfirmedRoute(t *testing.T) {
 	updated := *oldRemote
 	updated.Name = "new"
 	stub := &partialPublicPortClient{
+		fresh:    oldRemote,
 		updated:  &updated,
 		allowErr: errors.New("injected allow failure"),
 	}
@@ -486,5 +526,148 @@ func TestPointCreateReadinessErrorWritesReturnedID(t *testing.T) {
 	requirePartialCreateError(t, resp, "Capture point failed")
 	if got.ID.ValueString() != "pnt_created" {
 		t.Fatalf("state ID = %q, want returned object ID pnt_created", got.ID.ValueString())
+	}
+}
+
+// A described update merges onto the FRESH object from the CONFIG: a rename
+// made out of band between plan and apply survives (the config's name wins
+// only when the user wrote one), and a label edited out of band is not
+// resurrected from stale state when the configuration did not touch labels.
+func TestHostUpdateMergesDescribedOntoFreshObject(t *testing.T) {
+	ctx := context.Background()
+	prior := hostState(ctx, &client.Host{
+		ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "old",
+		MachineID: "mch_1", Port: 80, Ready: true, Resolves: true,
+	}, nil)
+	plan := prior
+	plan.Labels = labelsValue(ctx, map[string]string{"team": "edge"})
+	cfg := plan // the user's config: name not written, labels set
+	cfg.Name = types.StringNull()
+	stub := &partialHostClient{
+		// Someone renamed the host and dropped its labels after the plan.
+		fresh:   &client.Host{ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "renamed-out-of-band", MachineID: "mch_1", Port: 80},
+		updated: &client.Host{ID: "hst_1", Hostname: "example.com", Mode: "http", Name: "renamed-out-of-band", MachineID: "mch_1", Port: 80},
+	}
+	sch := schemaOf(t, &hostResource{})
+	configure(t, &hostResource{}, stub)
+	priorState := tfsdk.State{Schema: sch}
+	if diags := priorState.Set(ctx, prior); diags.HasError() {
+		t.Fatalf("prior state: %v", diags)
+	}
+	planned := tfsdk.Plan{Schema: sch}
+	if diags := planned.Set(ctx, plan); diags.HasError() {
+		t.Fatalf("plan: %v", diags)
+	}
+	configState := tfsdk.State{Schema: sch}
+	if diags := configState.Set(ctx, cfg); diags.HasError() {
+		t.Fatalf("config: %v", diags)
+	}
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: priorState.Raw}}
+	r := &hostResource{}
+	var sent client.Described
+	configure(t, r, updateCapture{Client: stub, sent: &sent})
+	r.Update(ctx, resource.UpdateRequest{
+		Config: tfsdk.Config{Schema: sch, Raw: configState.Raw},
+		Plan:   planned,
+		State:  priorState,
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("update: %v", resp.Diagnostics)
+	}
+	if sent.Name == nil || *sent.Name != "renamed-out-of-band" {
+		t.Fatalf("update sent name %v, want the cluster's current name kept", sent.Name)
+	}
+	if len(sent.Labels) != 1 || sent.Labels["team"] != "edge" {
+		t.Fatalf("update sent labels %v, want the plan's label change applied", sent.Labels)
+	}
+}
+
+// A size_bytes set beside a source (image/url/copy_of) is the size to grow
+// to: the update keeps the source and grows the disk. A plan-inherited size
+// (the plan carries state's value because the config left size_bytes out)
+// grows nothing.
+func TestDiskUpdateSizeBesideSourceGrowsOnce(t *testing.T) {
+	ctx := context.Background()
+	prior := diskState(ctx, &client.Disk{
+		ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64",
+	}, nil)
+	plan := prior
+	plan.Name = types.StringValue("new")
+	plan.CopyOf = types.StringNull()
+	plan.Image = types.StringNull()
+	plan.URL = types.StringNull()
+	plan.SizeBytes = types.Int64Value(200)
+	stub := &partialDiskClient{
+		fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
+		updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
+		grown:   &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 200, Ready: true, Architecture: "x86_64"},
+	}
+	got, resp := runPartialUpdate(t, &diskResource{}, stub, prior, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("update: %v", resp.Diagnostics)
+	}
+	if stub.grown == nil {
+		t.Fatal("GrowDisk was not called for a configured size beside the source")
+	}
+	if got.SizeBytes.ValueInt64() != 200 {
+		t.Fatalf("size = %d, want the grown 200", got.SizeBytes.ValueInt64())
+	}
+
+	// No configured size (the config drops size_bytes while the plan carries
+	// the inherited 100): nothing grows, the update is metadata only.
+	stub2 := &partialDiskClient{
+		fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
+		updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true, Architecture: "x86_64"},
+	}
+	cfg := plan
+	cfg.SizeBytes = types.Int64Null()
+	sch := schemaOf(t, &diskResource{})
+	priorState := tfsdk.State{Schema: sch}
+	if diags := priorState.Set(ctx, prior); diags.HasError() {
+		t.Fatalf("prior state: %v", diags)
+	}
+	planned := tfsdk.Plan{Schema: sch}
+	if diags := planned.Set(ctx, plan); diags.HasError() {
+		t.Fatalf("plan: %v", diags)
+	}
+	configState := tfsdk.State{Schema: sch}
+	if diags := configState.Set(ctx, cfg); diags.HasError() {
+		t.Fatalf("config: %v", diags)
+	}
+	dr := &diskResource{}
+	configure(t, dr, stub2)
+	dresp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: priorState.Raw}}
+	dr.Update(ctx, resource.UpdateRequest{
+		Config: tfsdk.Config{Schema: sch, Raw: configState.Raw},
+		Plan:   planned,
+		State:  priorState,
+	}, dresp)
+	if dresp.Diagnostics.HasError() {
+		t.Fatalf("metadata-only update: %v", dresp.Diagnostics)
+	}
+	if stub2.grown != nil {
+		t.Error("GrowDisk ran for a size the configuration did not set; plan-inherited sizes must not grow")
+	}
+}
+
+// A shrink is refused against the FRESH size: a disk that grew out of band
+// since the last refresh does not accept the stale state's smaller value,
+// and the error names the size the cluster now reports.
+func TestDiskUpdateShrinkRefusedAgainstFreshSize(t *testing.T) {
+	ctx := context.Background()
+	prior := diskState(ctx, &client.Disk{
+		ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true, Architecture: "x86_64",
+	}, nil)
+	plan := prior
+	plan.SizeBytes = types.Int64Value(50) // smaller than the out-of-band growth
+	stub := &partialDiskClient{
+		// The cluster grew the disk to 400 after the last refresh.
+		fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 400, Ready: true, Architecture: "x86_64"},
+		updated: &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 400, Ready: true, Architecture: "x86_64"},
+	}
+	_, resp := runPartialUpdate(t, &diskResource{}, stub, prior, plan)
+	requirePartialUpdateError(t, resp, "Disk cannot shrink")
+	if !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "400") {
+		t.Errorf("shrink detail = %q, want it to name the fresh size 400", resp.Diagnostics.Errors()[0].Detail())
 	}
 }
