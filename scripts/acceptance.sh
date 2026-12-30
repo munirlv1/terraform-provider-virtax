@@ -202,7 +202,8 @@ cleanup() {
                    "virtax_point": "point", "virtax_host": "host", "virtax_public_port": "port",
                    "virtax_secret_store": "secret store",
                    "virtax_registry_credential": "registry-credential",
-                   "virtax_ssh_key": "ssh-key"};
+                   "virtax_ssh_key": "ssh-key",
+                   "virtax_proven_change": "proven-change"};
         .resources[]? | select(.mode != "data") | .type as $t | .instances[]?
         | .attributes as $a
         | if $t == "virtax_ssh_key"
@@ -219,6 +220,10 @@ cleanup() {
         while IFS='|' read -r kind id rest; do
           [ -z "$kind" ] && [ -z "$id" ] && [ -z "$rest" ] && continue
           [ "$kind" != "ssh-key" ] || id="$id|$rest"
+          # A proven_change holds no cluster object of its own (the proof
+          # lives in its state); its destroy cleans its helpers, so nothing
+          # to remove by id here.
+          [ "$kind" != "proven-change" ] || continue
           require_id "$kind" "$id" || { failed=1; continue; }
           forget "$kind" "$id" || failed=1
         done <<< "$state_ids"
@@ -399,6 +404,14 @@ policy_of() {
 # plan_clean fails unless the plan is empty.
 plan_clean() {
   "$TF" plan -detailed-exitcode -no-color >/dev/null
+}
+
+# count_pc_machines prints how many proven-change helper machines (the
+# acc-*-pc-* forks) exist cluster-wide. The scenario's target itself is an
+# acc- machine on purpose; only the -pc-* helpers are leftovers here. The
+# final inventory check does the acc- sweep for the whole suite.
+count_pc_machines() {
+  "$VX" machine list --json | jq -r '[.machines[] | select((.name // "") | test("-pc-[abc]$"))] | length'
 }
 
 # validate_error ADDRESS SUMMARY [DETAIL] requires a diagnostic on that resource.
@@ -2017,6 +2030,130 @@ sed -i 's/running  = false/running  = true/' main.tf
 plan_clean
 # Destroy from paused: Delete stops the machine before removing it.
 "$VX" machine pause "$ID" --wait >/dev/null
+"$TF" destroy -auto-approve -no-color >/dev/null
+
+echo "== proven change proves, promotes, and cleans up =="
+scenario proven
+# A TEST AGENT, not a real one: a deterministic script that writes the
+# change and a verify note, so no LLM, key or network is involved. The
+# target's only job is to hold the marker file the check reads.
+cat > main.tf <<'EOF'
+terraform {
+  required_providers { virtax = { source = "munirlv1/virtax" } }
+}
+provider "virtax" {}
+
+variable "approve" {
+  type    = string
+  default = ""
+}
+
+resource "virtax_disk" "boot" {
+  name  = "acc-proven-boot"
+  image = "docker.io/library/nginx:1.29"
+}
+
+resource "virtax_machine" "target" {
+  name         = "acc-proven-target"
+  disk_id      = virtax_disk.boot.id
+  memory_bytes = 268435456
+  # The image's own entrypoint ends; this command blocks, so the machine's
+  # init keeps answering the provider's execs (and its capture) for the
+  # whole scenario.
+  command = ["/bin/sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
+}
+
+resource "virtax_proven_change" "demo" {
+  name       = "acc-proven"
+  machine_id = virtax_machine.target.id
+  task       = "Make /var/lib/demo/marker say proven-live."
+  agent_command = <<-EOT
+    cat > change.sh <<'CHANGE'
+    mkdir -p /var/lib/demo
+    echo proven-live > /var/lib/demo/marker
+    CHANGE
+    echo "wrote the change script" > verify.txt
+  EOT
+  check = <<-EOT
+    content=$(cat /var/lib/demo/marker 2>/dev/null)
+    test "$content" = proven-live || { echo "marker says '$content'"; exit 1; }
+  EOT
+  approve = var.approve
+}
+EOF
+"$TF" apply -auto-approve -no-color >/dev/null
+PROOF=$(state_field virtax_proven_change.demo proof_id)
+[ -n "$PROOF" ] || { echo "no proof_id after the proof apply" >&2; exit 1; }
+[ "$(state_field virtax_proven_change.demo status)" = "proven" ]
+echo "proof_id=$PROOF"
+# Nothing of the proof apply lingers: the helpers went, production is up.
+[ "$(count_pc_machines)" = "0" ]
+[ "$(phase_of "$(state_id virtax_machine.target)")" = "running" ]
+# Production holds no marker yet: nothing ran there.
+if "$VX" machine exec "$(state_id virtax_machine.target)" -- test -f /var/lib/proven-change/marker 2>/dev/null; then
+  echo "production holds a marker before the promotion" >&2
+  exit 1
+fi
+
+# Approve: the promotion captures the rollback point, re-tests on fork C,
+# runs on production, and stamps the marker with the proof_id.
+forget machine "$(state_id virtax_machine.target)"
+sed -i "s|^  default = \"\"$|  default = \"$PROOF\"|" main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(state_field virtax_proven_change.demo status)" = "promoted" ]
+ROLLBACK=$(state_field virtax_proven_change.demo rollback_point_id)
+[ -n "$ROLLBACK" ] || { echo "no rollback point after the promotion" >&2; exit 1; }
+track_id point "$ROLLBACK"
+"$VX" point get "$ROLLBACK" >/dev/null
+# The change took effect, and the marker names the proof.
+"$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c 'test "$(cat /var/lib/demo/marker)" = proven-live'
+"$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c "test \"\$(cat /var/lib/proven-change/marker)\" = '$PROOF'"
+"$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c "test \"\$(cat /var/lib/proven-change/marker.done)\" = '$PROOF'"
+# The leftover sets are empty: every helper (forks, their disks) went, and
+# the rollback point is named by rollback_point_id alone.
+"$TF" show -json | jq -e '
+  [.values.root_module.resources[] | select(.type == "virtax_proven_change") | .values] [0]
+  | (.leftover_forks // []) == [] and (.leftover_disks // []) == [] and (.leftover_points // []) == []' >/dev/null
+plan_clean
+
+# Re-assert the approve after clearing it: a no-op that keeps the rollback
+# point and runs nothing again (the marker's value is the first run's).
+sed -i "s|^  default = \"$PROOF\"$|  default = \"\"|" main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+sed -i "s|^  default = \"\"$|  default = \"$PROOF\"|" main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(state_field virtax_proven_change.demo status)" = "promoted" ]
+[ "$(state_field virtax_proven_change.demo rollback_point_id)" = "$ROLLBACK" ]
+"$VX" point get "$ROLLBACK" >/dev/null
+plan_clean
+
+# A labels change applies in place: no replace, no new proof, same script.
+sed -i 's|^  approve = var.approve$|  approve  = var.approve\n  labels   = { run = "live" }|' main.tf
+"$TF" apply -auto-approve -no-color >/dev/null
+[ "$(state_field virtax_proven_change.demo proof_id)" = "$PROOF" ]
+[ "$(state_field virtax_proven_change.demo rollback_point_id)" = "$ROLLBACK" ]
+plan_clean
+
+# Destroy: the rollback point goes, the helpers are gone, and production
+# loses the marker, its stamp and the staged script — but keeps the change.
+TGT=$(state_id virtax_machine.target)
+forget machine "$TGT"
+forget disk "$(state_id virtax_disk.boot)"
+"$TF" destroy -target=virtax_proven_change.demo -auto-approve -no-color >/dev/null
+assert_gone point "$ROLLBACK"
+[ "$(count_pc_machines)" = "0" ]
+[ "$(phase_of "$TGT")" = "running" ]
+if "$VX" machine exec "$TGT" -- test -f /var/lib/proven-change/marker 2>/dev/null; then
+  echo "the promotion marker survived the destroy" >&2
+  exit 1
+fi
+if "$VX" machine exec "$TGT" -- test -f /root/proven-change/change.sh 2>/dev/null; then
+  echo "the staged change script survived the destroy" >&2
+  exit 1
+fi
+"$VX" machine exec "$TGT" -- sh -c 'test "$(cat /var/lib/demo/marker)" = proven-live'
+# The scenario's own target and disk go last through the provider: the
+# suite's final inventory sweep allows no acc-* object anywhere.
 "$TF" destroy -auto-approve -no-color >/dev/null
 
 echo "== disk exactly-one and size validators =="

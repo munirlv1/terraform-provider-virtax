@@ -27,7 +27,7 @@ func cacheKey(cfg Config, caPEM []byte) string {
 	if len(caPEM) > 0 {
 		caHash = fmt.Sprintf("%x", sha256.Sum256(caPEM))
 	}
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", cfg.Endpoint, cfg.APIKey, cfg.CACertFile, caHash, cfg.WaitTimeout)
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%d", cfg.Endpoint, cfg.APIKey, cfg.CACertFile, caHash, cfg.WaitTimeout, cfg.CallTimeout)
 }
 
 // DialCached returns the client for cfg, opening it the first time that

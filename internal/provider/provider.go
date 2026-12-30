@@ -25,6 +25,7 @@ type providerModel struct {
 	CACertFile         types.String `tfsdk:"ca_cert_file"`
 	RequireTLS         types.Bool   `tfsdk:"require_tls"`
 	WaitTimeoutSeconds types.Int64  `tfsdk:"wait_timeout_seconds"`
+	CallTimeoutSeconds types.Int64  `tfsdk:"call_timeout_seconds"`
 }
 
 func New(version string) func() provider.Provider {
@@ -72,6 +73,12 @@ func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 				Description: "How long create/update waits for a disk, point or host to become ready and " +
 					"for a machine to reach its phase. Default 600; 0 also means 600 (there is no no-wait setting).",
 			},
+			"call_timeout_seconds": providerschema.Int64Attribute{
+				Optional: true,
+				Description: "How long one unary RPC may take when the call carries no deadline of its own " +
+					"(a Get, Create, Update or Delete that the server accepts but never answers fails the " +
+					"apply instead of hanging it). Default 300; 0 also means 300.",
+			},
 		},
 	}
 }
@@ -111,11 +118,16 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	if !cfg.WaitTimeoutSeconds.IsNull() && cfg.WaitTimeoutSeconds.ValueInt64() > 0 {
 		wait = time.Duration(cfg.WaitTimeoutSeconds.ValueInt64()) * time.Second
 	}
+	call := 300 * time.Second
+	if !cfg.CallTimeoutSeconds.IsNull() && cfg.CallTimeoutSeconds.ValueInt64() > 0 {
+		call = time.Duration(cfg.CallTimeoutSeconds.ValueInt64()) * time.Second
+	}
 	c, err := client.DialCached(client.Config{
 		Endpoint:    endpoint,
 		APIKey:      apiKey,
 		CACertFile:  cfg.CACertFile.ValueString(),
 		WaitTimeout: wait,
+		CallTimeout: call,
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot configure virtax client", err.Error())

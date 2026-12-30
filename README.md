@@ -28,7 +28,7 @@ carries the exact proven script to production.
    of the same point, and the `check` runs after it. Only a green check ends
    the apply with `status = "proven"` — the script and its `proof_id` (the
    first 12 hex characters of the script's SHA-256) land in state, and
-   production was never touched.
+   production has not been mutated by the provider.
 3. **Promote, with a human in the loop.** A second apply with
    `approve = <proof_id>` captures a fresh rollback point of production,
    re-tests the same script on a third fork, then runs script and check on
@@ -36,9 +36,10 @@ carries the exact proven script to production.
    rollback point in `rollback_point_id` — the provider never rolls back by
    itself, and destroy does not either.
 
-A person reads `script` from state before approving. Everything except
-`approve` replaces the resource: a proof belongs to the exact task, agent
-command, and check it ran under.
+A person reads `script` from state before approving. Changing `machine_id`,
+`task`, `agent_command` or `check` replaces the resource (a proof belongs to
+the exact task, agent command, and check it ran under); `name`, `labels` and
+`tags` apply in place on the next apply, alongside an approve.
 
 ### A small example
 
@@ -84,9 +85,11 @@ key, or the network by using a deterministic TEST AGENT; swap its
   output that carries one is rejected before anything is proven.
 
 Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
-acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`), and a
-separate live run proved a full deterministic proven-change cycle — prove,
-promote, no-op re-apply, destroy with zero leftover inventory. The provider
+acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`) plus a
+full deterministic `virtax_proven_change` live cycle — prove, promote,
+no-op re-assert, labels change in place, destroy with a clean inventory
+(that scenario now lives in `scripts/acceptance.sh`, as scenario 27). The
+provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
 verification are below, in "Hackathon scope and verification".
 
@@ -273,8 +276,9 @@ The hackathon included verification work, with the following scope and limits:
   fake, not the real API: it covers 5 of the 10 resources end-to-end and cannot
   catch protocol or live-cluster behavior the fake got wrong.
 - The live acceptance suite,
-  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 26 scenario
-  sections including the demo stack), applies real resources against a cluster
+  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 27 scenario
+  sections including the demo stack and the full `virtax_proven_change`
+  live cycle), applies real resources against a cluster
   you provide and is run manually
   ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
   not on every push. Most scenarios end with a clean plan and a destroy;
@@ -306,7 +310,9 @@ The hackathon included verification work, with the following scope and limits:
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 13
   active), and again against virtax 0.1.26 on 2026-12-29 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
-  active, including the `virtax_proven_change` cycle); no logs or
+  active), with the `virtax_proven_change` live cycle added to the suite
+  afterwards and run green against the same cluster (scenario 27); no
+  logs or
   other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
@@ -357,8 +363,10 @@ Design choices:
 
 ## Importing existing resources
 
-All resources support `terraform import <resource_address> <id>` (and, for
-some, a name; see the table under "Pins, resize, and import by name"):
+All resources support `terraform import <resource_address> <id>` except
+`virtax_proven_change` (its proof lives in its state and cannot be re-derived
+from the cluster; apply a new capture instead) — and, for some, a name; see
+the table under "Pins, resize, and import by name":
 
 ```sh
 terraform import virtax_network.app net_...
@@ -406,6 +414,7 @@ Per-resource details, examples, and import formats live in
 | `virtax_secret_store` | A store of secret values | Values are write-only and always `Sensitive`; `secret_names` reports names, never values. |
 | `virtax_registry_credential` | A private-registry sign-in | Stores a secret reference, not the password; a referenced secret store still retains its values in Terraform state. |
 | `virtax_ssh_key` | A public key at an SSH gateway | Authorized via `Gateway/Authorize`, revoked on destroy; a typed `KeyTwice` duplicate is refused rather than adopted during create; key identity ignores comments; Read is ID-first with public-key fallback. |
+| `virtax_proven_change` | A machine change proven on forks before an approved apply promotes it | No import (the proof lives in its state); `approve` promotes, `rollback_point_id` is the escape hatch. |
 
 All resources expose `name`, and all but `virtax_ssh_key` also expose `labels`
 and `tags` (updated in place), computed when omitted so inherited labels are
@@ -617,6 +626,8 @@ same name, the data source returns an error asking for the `id` instead.
 
 - `examples/demo` — network + nginx image disk + running machine. Copy its
   `main.tf`, export `VIRTAX_API`/`VIRTAX_API_KEY`, apply.
+- `examples/proven-change` — a deterministic TEST AGENT proves a marker-file
+  change on forks; the approve promotes it. Runs with no LLM, key, or network.
 - `examples/web-server` — an nginx machine behind a public port, a point
   captured before a simulated upgrade, and a fork booted from it. `curl` the
   public port and fork from the point. See its README.

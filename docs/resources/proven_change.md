@@ -27,11 +27,11 @@ is no proof_id to name.
 
 The agent's LLM API key and SSH key come from the provider's own environment
 (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`), travel to the agent on its
-standard input, and are refused from the change script and its outputs: a
-script that carries a credential is rejected before anything is proven. When
-a failed agent run quotes its own output in the error, the credentials are
-redacted from the quote. No credential, and no agent output beyond the
-script, enters the state.
+standard input, and are refused from the change script and its verify output:
+a script or verify output that carries one is rejected before anything is
+proven. When a failed agent run quotes its own output in the error, the
+credentials are redacted from the quote. No credential, and no agent output
+beyond the script and its verify note, enters the state.
 
 Every change to this resource other than `approve` replaces it: the proof is
 tied to the exact task, agent command and check it ran under. An `approve`
@@ -104,7 +104,8 @@ resource "virtax_proven_change" "tls" {
 - `id` (String) The change's id: `pcv-` followed by the script's `proof_id`.
 - `script` (String) The change script exactly as it ran on the clean fork and
   in production — the thing a human reads before approving. Null until one is
-  proven.
+  proven. (The agent's optional `verify.txt` note enters state only inside a
+  failure message's tail, not as a state attribute.)
 - `proof_id` (String) The first 12 characters of the script's SHA-256: the
   value `approve` must name, and what the promotion marker on production
   holds. Null until a script is proven.
@@ -139,17 +140,30 @@ re-derived from the cluster. Apply a new capture instead.
   the `leftover_*` sets and the next apply or destroy retries them. When a
   failed create cannot remove its helpers either, the state goes out with
   those ids in the `leftover_*` sets, so the retry never depends on reading
-  a warning.
-- Destroy removes the helper leftovers and the rollback point. It does **not**
-  roll production back: the change stays, and a human who wants the rollback
-  point afterwards should capture its id before destroying.
+  a warning. A fork boots the point's full captured state — memory included:
+  the machine's environment variables, secret files and anything else in
+  that snapshot are present inside every fork while it exists. Do not prove
+  a change on a machine whose point you could not hand to the agent anyway.
+- Destroy removes the helper leftovers and the rollback point, and with
+  them the promotion's files from production: the marker, its `.done` file
+  and the staged script at `/root/proven-change/change.sh`. Only a marker
+  naming this script's own `proof_id` is removed — another change's marker
+  (and the files beside it) belongs to that change and stays. Destroy does
+  **not** roll production back: the change stays, and a human who wants the
+  rollback point afterwards should capture its id before destroying.
 - The promotion marker (`/var/lib/proven-change/marker`) holds the promoted
-  script's `proof_id`, and the `.done` file next to it is written only
-  after the script and the check passed in production. A second
+  script's `proof_id`, and the `.done` file next to it carries the same
+  `proof_id`; it is written only after the script and the check passed
+  in production. A second
   promotion of the same script is a no-op; a promotion of another script is
   refused while the marker stands. A marker without the `.done` file is a
   run that never completed: the next approved apply runs the script again
-  instead of claiming the promotion.
+  instead of claiming the promotion, and the rollback point that predates
+  the run is kept.
+- A failure staging the files in production (the script or the marker
+  write) or writing the `.done` stamp after a passing run leaves the status
+  `proven`: the proof stands and the next apply retries the promotion. Only
+  a failed script or check run ends `needs_human`.
 - `needs_human` is a decision for a person: no apply promotes it again, even
   with the matching approve. Roll production back from the rollback point
   with `virtax_point` (a manual restore), or replace the resource for a

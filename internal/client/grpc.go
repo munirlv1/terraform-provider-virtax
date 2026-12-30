@@ -257,6 +257,11 @@ func transient(err error) bool {
 // endpoint, as inside the cluster network).
 func (c *grpcClient) Plaintext() bool { return c.plaintext }
 
+// CallTimeout returns the per-RPC deadline unary calls run under when their
+// context carries none: what the provider block's call_timeout_seconds
+// wired in, or the default when nothing did.
+func (c *grpcClient) CallTimeout() time.Duration { return c.callTimeout }
+
 // unknownEnum is the sentinel an enum translation returns for a wire value
 // the vendored protos do not define — a cluster newer than this provider. It
 // is never equal to an old value, so nothing downstream can mistake it for

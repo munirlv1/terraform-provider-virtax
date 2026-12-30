@@ -9,12 +9,16 @@ import (
 	machinepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 )
 
-func toPoint(p *machinepb.Point) *Point {
+func toPoint(p *machinepb.Point) (*Point, error) {
+	inside, err := insideFromProto(p.GetInside())
+	if err != nil {
+		return nil, fmt.Errorf("point %s: %w", p.GetId(), err)
+	}
 	out := &Point{
 		ID: p.GetId(), Of: p.GetOf(), Name: p.GetName(), Labels: p.GetLabels(),
 		Tags: p.GetTags(), Ready: p.GetReady(), Failed: p.GetFailed(),
 		Doubtful: p.GetDoubtful(),
-		Inside:   insideFromProto(p.GetInside()),
+		Inside:   inside,
 	}
 	if shape := p.GetShape(); shape != nil {
 		out.Kind = kindName(shape.GetKind())
@@ -29,7 +33,7 @@ func toPoint(p *machinepb.Point) *Point {
 			out.Disks[d.GetName()] = d.GetDisk()
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Described) (*Point, error) {
@@ -41,7 +45,10 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 	}
 	// Keep the captured point on a readiness error so the provider can
 	// still record its ID in state and destroy can clean it up.
-	created := toPoint(p)
+	created, err := toPoint(p)
+	if err != nil {
+		return nil, err
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
 	ready, err := call(waitCtx, func() (*machinepb.Point, error) {
@@ -50,7 +57,10 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 	if err != nil {
 		return created, wrap("wait for point ready", err)
 	}
-	out := toPoint(ready)
+	out, err := toPoint(ready)
+	if err != nil {
+		return nil, err
+	}
 	if out.Failed != "" {
 		return out, fmt.Errorf("point %s can never become ready: %s", out.ID, out.Failed)
 	}
@@ -58,25 +68,25 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 }
 
 func (c *grpcClient) GetPoint(ctx context.Context, id string) (*Point, error) {
-	return getOne(ctx, "get point", retried(c.points.Get), &pointpb.GetRequest{Point: id}, toPoint)
+	return getOneE(ctx, "get point", retried(c.points.Get), &pointpb.GetRequest{Point: id}, toPoint)
 }
 
 func (c *grpcClient) ListPoints(ctx context.Context, m *Matching) ([]*Point, error) {
-	return listAll(ctx, "list points", retried(c.points.List), &pointpb.ListRequest{Matching: matching(m)},
+	return listAllE(ctx, "list points", retried(c.points.List), &pointpb.ListRequest{Matching: matching(m)},
 		(*pointpb.ListAnswer).GetPoints, toPoint)
 }
 
 func (c *grpcClient) UpdatePoint(ctx context.Context, id string, d Described) (*Point, error) {
-	return getOne(ctx, "update point", grpcCall(c.points.Update),
+	return getOneE(ctx, "update point", grpcCall(c.points.Update),
 		&pointpb.UpdateRequest{Point: id, Described: described(d)}, toPoint)
 }
 
 func (c *grpcClient) PinPoint(ctx context.Context, id string, on []string) (*Point, error) {
-	return getOne(ctx, "pin point", grpcCall(c.points.Pin), &pointpb.PinRequest{Point: id, On: on}, toPoint)
+	return getOneE(ctx, "pin point", grpcCall(c.points.Pin), &pointpb.PinRequest{Point: id, On: on}, toPoint)
 }
 
 func (c *grpcClient) UnpinPoint(ctx context.Context, id string) (*Point, error) {
-	return getOne(ctx, "unpin point", grpcCall(c.points.Unpin), &pointpb.UnpinRequest{Point: id}, toPoint)
+	return getOneE(ctx, "unpin point", grpcCall(c.points.Unpin), &pointpb.UnpinRequest{Point: id}, toPoint)
 }
 
 func (c *grpcClient) RemovePoint(ctx context.Context, id string) error {

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	insidepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/control/insidepb"
@@ -12,6 +13,24 @@ import (
 // The cluster forwards it inside one gRPC frame; 64 KiB stays far below
 // every sensible frame limit.
 const execStdinChunk = 64 * 1024
+
+// execOutputLimit caps how much of one command's stdout or stderr this
+// client keeps: past it, the most recent bytes stay and earlier ones are
+// dropped. Every caller reads at most a 4 MiB tail (the proven-change
+// artifact extraction), so 4 MiB per stream keeps them correct while a
+// chatty command can no longer grow the provider's memory without bound.
+const execOutputLimit = 4 << 20
+
+// appendExec appends more onto one output stream, keeping at most the last
+// execOutputLimit bytes, so Tail still quotes the command's last words.
+func appendExec(b, more []byte) []byte {
+	b = append(b, more...)
+	if len(b) > execOutputLimit {
+		copy(b, b[len(b)-execOutputLimit:])
+		return b[:execOutputLimit:execOutputLimit]
+	}
+	return b
+}
 
 // ExecResult is what one command run inside a machine produced: its output,
 // its error output, and how it ended. ExitCode is -1 while the command has
@@ -48,6 +67,12 @@ func (r ExecResult) Tail(which string, n int) string {
 // with an end marker; the call returns once the command exits or the
 // context lapses. Nothing here interprets the output.
 //
+// Output is read while stdin is still being sent: a command that fills its
+// output pipe before reading all of its stdin would otherwise deadlock
+// against the client that is still sending. A send failure is reported with
+// the stream's own status when one arrives (what the cluster said happened,
+// such as a stopped machine), not with the bare EOF Send returns.
+//
 // The deadline sits on the context, not the machine: a command that runs
 // past it has its stream torn down, and what the machine made of that is
 // the caller's to find out.
@@ -61,6 +86,35 @@ func (c *grpcClient) ExecMachine(ctx context.Context, machineID string, command 
 	if err != nil {
 		return ExecResult{ExitCode: -1}, wrap("exec machine", err)
 	}
+	out := ExecResult{ExitCode: -1}
+	// One goroutine reads output for the whole run; its verdict (including
+	// an exit already received) travels on a buffered channel, so it cannot
+	// leak even when the send side gives up first.
+	recvErr := make(chan error, 1)
+	go func() { recvErr <- receiveExec(stream, ctx, runCtx, &out) }()
+
+	sendErr := sendExecStdin(stream, machineID, command, stdin)
+	if err := stream.CloseSend(); err != nil && sendErr == nil {
+		sendErr = err
+	}
+	if sendErr != nil {
+		// The Recv side holds the stream's real verdict for a failed send:
+		// a status such as "the machine is stopped" arrives there, while
+		// Send itself only saw EOF. Wait for it; the run's context bounds
+		// the wait, and cancel() on the way out ends the goroutine.
+		if err := <-recvErr; err != nil {
+			return out, err
+		}
+		return out, wrap("exec machine", sendErr)
+	}
+	if err := <-recvErr; err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// sendExecStdin writes the command's stdin in chunks, then the end marker.
+func sendExecStdin(stream insidepb.Inside_ExecClient, machineID string, command []string, stdin []byte) error {
 	start := &insidepb.ExecRequest{Request: &insidepb.ExecRequest_Start{
 		Start: &insidepb.ExecStart{
 			Machine: machineID,
@@ -68,7 +122,7 @@ func (c *grpcClient) ExecMachine(ctx context.Context, machineID string, command 
 		},
 	}}
 	if err := stream.Send(start); err != nil {
-		return ExecResult{ExitCode: -1}, wrap("exec machine", err)
+		return err
 	}
 	for off := 0; off < len(stdin); {
 		end := off + execStdinChunk
@@ -80,7 +134,7 @@ func (c *grpcClient) ExecMachine(ctx context.Context, machineID string, command 
 		if err := stream.Send(&insidepb.ExecRequest{Request: &insidepb.ExecRequest_Typed{
 			Typed: &insidepb.Typed{Typed: &insidepb.Typed_Bytes{Bytes: chunk}},
 		}}); err != nil {
-			return ExecResult{ExitCode: -1}, wrap("exec machine", err)
+			return err
 		}
 	}
 	// End says "stdin is finished" while output may still flow; CloseSend
@@ -88,34 +142,42 @@ func (c *grpcClient) ExecMachine(ctx context.Context, machineID string, command 
 	if err := stream.Send(&insidepb.ExecRequest{Request: &insidepb.ExecRequest_Typed{
 		Typed: &insidepb.Typed{Typed: &insidepb.Typed_End{End: true}},
 	}}); err != nil {
-		return ExecResult{ExitCode: -1}, wrap("exec machine", err)
+		return err
 	}
-	if err := stream.CloseSend(); err != nil {
-		return ExecResult{ExitCode: -1}, wrap("exec machine", err)
-	}
-	out := ExecResult{ExitCode: -1}
+	return nil
+}
+
+// receiveExec reads one exec's output into out until the command exits or
+// the stream ends. It runs beside the stdin sends.
+func receiveExec(stream insidepb.Inside_ExecClient, parent, runCtx context.Context, out *ExecResult) error {
 	for {
 		w, err := stream.Recv()
 		if err != nil {
 			// An ended stream without an Exited message: the command's fate
-			// is unknown (killed with the machine, or the stream broke).
-			if out.ExitCode == -1 && ctx.Err() == nil && runCtx.Err() == nil {
-				return out, wrap("exec machine", fmt.Errorf("stream ended before the command exited"))
+			// is unknown (killed with the machine, or the stream broke). The
+			// stream's own error (a status such as "the machine is stopped")
+			// stays in the message: a bare EOF adds nothing, a status is
+			// the cluster's verdict.
+			if out.ExitCode == -1 && parent.Err() == nil && runCtx.Err() == nil {
+				if err == io.EOF {
+					return wrap("exec machine", fmt.Errorf("stream ended before the command exited"))
+				}
+				return wrap("exec machine", fmt.Errorf("stream ended before the command exited: %w", err))
 			}
-			return out, wrap("exec machine", err)
+			return wrap("exec machine", err)
 		}
 		switch which := w.GetWritten().(type) {
 		case *insidepb.Written_Output:
-			out.Stdout = append(out.Stdout, which.Output...)
+			out.Stdout = appendExec(out.Stdout, which.Output)
 		case *insidepb.Written_Errors:
-			out.Stderr = append(out.Stderr, which.Errors...)
+			out.Stderr = appendExec(out.Stderr, which.Errors)
 		case *insidepb.Written_Exited:
 			if code := which.Exited.GetCode(); which.Exited.GetSignal() == "" {
 				out.ExitCode = int(code)
 			} else {
 				out.Signal = which.Exited.GetSignal()
 			}
-			return out, nil
+			return nil
 		default:
 			// Taken/Joined/Missed belong to kept-command joins, which Exec
 			// never produces; ignore anything unknown this build does not

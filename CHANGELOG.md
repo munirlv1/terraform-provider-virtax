@@ -5,6 +5,25 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+
+- `virtax_proven_change`: the rollback point no longer rides in
+  `leftover_points` (a later apply deleted it before the marker check),
+  deleted fork/disk C leave the leftover sets, staging/marker/stamp
+  `needs_human` can be retried, the `.done` stamp carries the `proof_id`
+  and is cleaned on destroy, and an omitted `name` no longer ends unknown.
+- Provider `call_timeout_seconds` now exists and wires to the client call
+  deadline, as earlier changelog entries claimed.
+- Exec reads output concurrently with stdin and caps accumulation at
+  4 MiB per stream; unknown egress actions/protocols, PortOrRange and
+  EnvValue variants, and secret-file modes now error instead of widening
+  or defaulting silently.
+- Claims sweep: README/docs/SVG say 10 resources and name
+  `virtax_proven_change`, import excludes it, and the fork-secret warning
+  is in the resource docs.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
@@ -28,7 +47,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the agent on its standard input; a change script or verify output that
   carries either is refused before anything is proven. No credential and no
   agent transcript enters the state.
-- Any configuration change other than `approve` replaces the resource. An
+- The configuration attributes that decide the proof (`machine_id`, `task`,
+  `agent_command`, `check`) replace the resource on a change; `name`,
+  `labels` and `tags` apply in place on the next apply. An
   `approve` that does not name the current script's `proof_id` is refused and
   marks the resource `disapproved`. A promotion whose marker is already on
   production is a no-op for the same script and refused for another.
@@ -44,6 +65,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `examples/proven-change`: a runnable stack proving one small change end to
   end with a deterministic, clearly labeled TEST AGENT (no LLM, no key);
   swap `agent_command` for a real agent to prove a real change.
+- `scripts/acceptance.sh`: a live `virtax_proven_change` scenario (27th of
+  the suite) — a deterministic test agent proves against a real cluster,
+  the approve promotes, the leftover sets read empty with the rollback
+  point still present, a re-asserted approve is a no-op that keeps the
+  rollback point, a labels change applies in place, and destroy removes
+  the rollback point and the promotion's files from production.
 
 ## [0.3.15] - 2026-12-29
 
@@ -83,7 +110,7 @@ upgrade, per the notes.
   to the cluster's current value; it is not a replacement or an update to
   the object.
 - **Every unary RPC carries a deadline** (5 minutes by default,
-  `call_timeout` in the provider block). An RPC that hangs now fails the
+  `call_timeout_seconds` in the provider block). An RPC that hangs now fails the
   apply instead of hanging it.
 - **`require_tls` in the provider block** makes a non-`https://` endpoint a
   hard error. It defaults to `false` (existing behavior); set it on TLS
@@ -103,14 +130,14 @@ upgrade, per the notes.
   into something else, expect one refresh.
 - **Long-running unary calls** (a large disk create, a slow host DNS
   wait) that previously ran unbounded now fail after 5 minutes; raise
-  `call_timeout` if your cluster legitimately needs longer.
+  `call_timeout_seconds` if your cluster legitimately needs longer.
 - **`ca_cert_file` on a plaintext endpoint and an empty `api_key` now
   warn**; both configurations were silently wrong before.
 
 ### Added
 
 - **`require_tls` provider attribute** (see breaking changes).
-- **`call_timeout` provider attribute** for the per-RPC deadline.
+- **`call_timeout_seconds` provider attribute** for the per-RPC deadline.
 - **End-to-end `virtax_registry_credential` test against the fake
   cluster**: the fake control API serves `RegistryCredential` (create/get/
   list/update/remove), and the resource's create, in-place update, drift
