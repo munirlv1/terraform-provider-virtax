@@ -585,6 +585,20 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 		// an empty users list means "any user" to the cluster.
 		return
 	}
+	if unknownString(plan.PublicKey) || unknownString(plan.GatewayID) || plan.Name.IsUnknown() {
+		diags.AddError("Authorize SSH key failed",
+			"gateway_id, public_key and name must be known before the authorize RPC; no key was sent.")
+		return
+	}
+	if plan.Users.IsUnknown() {
+		// An unknown users list is not an omitted one: sending it as empty
+		// would authorize the key for ANY user, a grant the configuration
+		// never asked for. Refuse until Terraform resolves it.
+		diags.AddError("Authorize SSH key failed",
+			"users must be known before the authorize RPC; an empty or unresolved list would "+
+				"authorize the key for any user, so no key was sent.")
+		return
+	}
 	if strings.TrimSpace(gateway) == "" || key == "" {
 		diags.AddError("Authorize SSH key failed", "gateway_id and public_key are required and must not be blank")
 		return

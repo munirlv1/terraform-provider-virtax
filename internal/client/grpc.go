@@ -135,25 +135,30 @@ func dial(cfg Config, caPEM []byte) (Client, error) {
 	// through an ingress does not stall on an idle stream timing out.
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
-		grpc.WithUnaryInterceptor(c.unaryDeadline()),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                30 * time.Second,
 			Timeout:             10 * time.Second,
 			PermitWithoutStream: true,
 		}),
 	}
+	// The deadline and auth interceptors are chained, not set as two
+	// WithUnaryInterceptor options: gRPC keeps one interceptor per dial and a
+	// second option would silently replace the first, dropping the per-RPC
+	// deadline from every dial that carries an API key.
+	unary := []grpc.UnaryClientInterceptor{c.unaryDeadline()}
 	if cfg.APIKey != "" {
-		opts = append(opts, grpc.WithUnaryInterceptor(
+		unary = append(unary,
 			func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
 				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
 				return invoker(ctx, method, req, reply, cc, callOpts...)
-			}),
-			grpc.WithStreamInterceptor(
-				func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
-					ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
-					return streamer(ctx, desc, cc, method, callOpts...)
-				}))
+			})
+		opts = append(opts, grpc.WithChainStreamInterceptor(
+			func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
+				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
+				return streamer(ctx, desc, cc, method, callOpts...)
+			}))
 	}
+	opts = append(opts, grpc.WithChainUnaryInterceptor(unary...))
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("dial virtax API %q: %w", cfg.Endpoint, err)

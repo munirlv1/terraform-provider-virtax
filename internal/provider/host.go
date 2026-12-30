@@ -150,6 +150,12 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// An unknown would convert to a zero value — port 0, mode "" — and the
+	// cluster would build a host out of it. Refuse before any RPC.
+	validateResolvedHost(plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -185,6 +191,24 @@ func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		}}, func(h *client.Host) any { return hostState(ctx, h, &state) })
 }
 
+// validateResolvedHost refuses host values an RPC cannot represent: an
+// unknown mode would send "", an unknown port 0, an unknown wakes or
+// proxy_protocol the bool false.
+func validateResolvedHost(plan hostModel, diags *diag.Diagnostics) {
+	for name, bad := range map[string]func() bool{
+		"mode":           func() bool { return unknownString(plan.Mode) },
+		"port":           func() bool { return unknownInt64(plan.Port) },
+		"wakes":          func() bool { return unknownBool(plan.Wakes) },
+		"proxy_protocol": func() bool { return unknownBool(plan.ProxyProtocol) },
+		"machine_id":     func() bool { return unknownString(plan.MachineID) },
+	} {
+		if bad() {
+			diags.AddAttributeError(path.Root(name), "Unresolved create value",
+				name+" must be known before the host RPC; no host RPC was sent.")
+		}
+	}
+}
+
 func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state hostModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -193,6 +217,7 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	id := plan.ID.ValueString()
+	validateResolvedHost(plan, &resp.Diagnostics)
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return

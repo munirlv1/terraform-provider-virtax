@@ -361,6 +361,16 @@ func (r *diskResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 	if !plan.SizeBytes.IsNull() && !plan.SizeBytes.IsUnknown() {
 		src.SizeBytes = uint64(plan.SizeBytes.ValueInt64())
+	} else if cfg.SizeBytes.IsUnknown() {
+		// An unresolved size must never create an empty disk of size 0.
+		resp.Diagnostics.AddAttributeError(path.Root("size_bytes"), "Unresolved create value",
+			"size_bytes must be known before the create RPC; no disk RPC was sent.")
+		return
+	}
+	if unknownBool(plan.Pinned) {
+		resp.Diagnostics.AddAttributeError(path.Root("pinned"), "Unresolved create value",
+			"pinned must be known before the create RPC; no disk RPC was sent.")
+		return
 	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -115,6 +116,11 @@ func (r *pointResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if unknownString(plan.MachineID) || unknownBool(plan.Pinned) {
+		resp.Diagnostics.AddAttributeError(path.Root("pinned"), "Unresolved create value",
+			"machine_id and pinned must be known before the capture RPC; no point RPC was sent.")
 		return
 	}
 	p, err := r.client.CapturePoint(ctx, plan.MachineID.ValueString(), described)

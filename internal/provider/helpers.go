@@ -73,6 +73,17 @@ func emptyString(v types.String) bool {
 	return v.IsNull() || v.IsUnknown() || v.ValueString() == ""
 }
 
+// unknownString, unknownInt64 and unknownBool report a value Terraform has
+// not resolved at apply time. Sending one as its zero value would
+// misrepresent the configuration — an unknown users list would authorize a
+// key for any user, an unknown port would point the host at port 0 — so
+// every apply-side conversion refuses them instead.
+func unknownString(v types.String) bool { return v.IsUnknown() }
+
+func unknownInt64(v types.Int64) bool { return v.IsUnknown() }
+
+func unknownBool(v types.Bool) bool { return v.IsUnknown() }
+
 func optionalString(v string) types.String {
 	if v == "" {
 		return types.StringNull()
@@ -571,7 +582,15 @@ func listValue(values []string) types.List {
 }
 
 func listStrings(ctx context.Context, list types.List, diags *diag.Diagnostics) []string {
-	if list.IsNull() || list.IsUnknown() {
+	if list.IsNull() {
+		return nil
+	}
+	if list.IsUnknown() {
+		// An unknown list must never read as empty: for ssh_key users an
+		// empty list means "any user", a meaning the configuration did not
+		// ask for.
+		diags.AddAttributeError(path.Empty(), "Unresolved list value",
+			"The list must be known before this RPC; it was not sent.")
 		return nil
 	}
 	var out []string

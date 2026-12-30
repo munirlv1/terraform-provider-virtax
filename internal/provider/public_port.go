@@ -175,6 +175,16 @@ func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Invalid protocol", fmt.Sprintf("protocol %q is not tcp or udp", protocol))
 		return
 	}
+	// An unknown must never become an allocation request without it: an
+	// unknown address or port would ask the cluster to pick one while the
+	// configuration names one, and an unknown net or target_port would route
+	// to net "" on port 0.
+	if unknownString(plan.Address) || unknownInt64(plan.Port) ||
+		unknownString(plan.Net) || unknownInt64(plan.TargetPort) || unknownString(plan.MachineID) {
+		resp.Diagnostics.AddError("Unresolved create value",
+			"address, port, machine_id, net and target_port must be known before the allocate RPC; no port RPC was sent.")
+		return
+	}
 	spec := client.PublicPortSpec{
 		Range:     plan.Range.ValueString(),
 		Protocol:  protocol,
