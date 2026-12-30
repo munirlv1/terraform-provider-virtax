@@ -387,8 +387,8 @@ func TestProvenCreateProvesOnTwoForks(t *testing.T) {
 	if got.Script.ValueString() == "" {
 		t.Error("script is empty in state")
 	}
-	if got.ProofID.ValueString() != proofID(got.Script.ValueString()) {
-		t.Errorf("proof_id = %q, want the script's %q", got.ProofID.ValueString(), proofID(got.Script.ValueString()))
+	if got.ProofID.ValueString() != proofID(got.Script.ValueString(), machineID, checkScript) {
+		t.Errorf("proof_id = %q, want the script's %q", got.ProofID.ValueString(), proofID(got.Script.ValueString(), machineID, checkScript))
 	}
 	if len(got.ProofID.ValueString()) != 12 {
 		t.Errorf("proof_id is %d characters, want 12", len(got.ProofID.ValueString()))
@@ -493,9 +493,9 @@ func TestProvenCreateProofFailureOnForkB(t *testing.T) {
 			return fakeExecAnswer{stdout: artifactDump("exit 7\n", "")}
 		}
 		// The runner on fork B: the script fails, the runner's own marker in
-		// its output. The write's exec carries the path in the command, the
-		// runner's in stdin.
-		if strings.Contains(cmd, "proven-change") && !strings.Contains(cmd, "cat >") {
+		// its output. The file-write and atomic-rename execs carry a marker
+		// path too and are answered empty, like a machine would.
+		if strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]") {
 			return fakeExecAnswer{code: 7, stdout: []byte("PROVEN:FAIL exit 7\n")}
 		}
 		return fakeExecAnswer{}
@@ -589,6 +589,38 @@ func runProvenUpdateApprove(t *testing.T, c client.Client, state provenChangeMod
 	return got, diagSet{resp.Diagnostics}
 }
 
+// A state whose script, machine_id or check was edited after the proof no
+// longer describes the proof it claims: the recomputed proof_id does not
+// match state's. The update refuses before anything runs — no point, no
+// fork, no run — because approve compares against state's proof_id, and a
+// tampered pair would promote a script no fork ever proved.
+func TestProvenUpdateRefusesTamperedState(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	f.handler = agentHandler(t, "echo proven-by-test > /var/lib/demo/changed\n", nil)
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("create: %v", diags.diags)
+	}
+	// Tamper: rewrite the script in state but keep the old proof_id.
+	tampered := got
+	tampered.Script = types.StringValue("echo tampered > /var/lib/demo/changed\n")
+	out, udiags := runProvenUpdateApprove(t, c, tampered, got.ProofID.ValueString())
+	if !udiags.hasError() || !udiags.errorNames("Proof integrity failed") {
+		t.Fatalf("update diags = %v, want a Proof integrity failed error", udiags.diags)
+	}
+	// Nothing ran: no fork C, no point captured, production untouched.
+	if left := len(f.points); left != 0 {
+		t.Errorf("%d points exist, want none", left)
+	}
+	if left := countMachines(f); left != 1 {
+		t.Errorf("%d machines are left, want only production", left)
+	}
+	if out.Status.ValueString() == provenStatusPromoted {
+		t.Error("a tampered state was promoted")
+	}
+}
+
 func TestProvenUpdateRejectsWrongApprove(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
@@ -625,9 +657,9 @@ func TestProvenUpdateRefusedWhenNotProven(t *testing.T) {
 	state := provenPlan(machineID)
 	state.Status = types.StringValue(provenStatusNeedsHuman)
 	state.Script = types.StringValue("echo x")
-	state.ProofID = types.StringValue(proofID("echo x"))
+	state.ProofID = types.StringValue(proofID("echo x", machineID, checkScript))
 	state.ID = types.StringValue("pcv_test000000000001")
-	out, diags := runProvenUpdateApprove(t, c, state, proofID("echo x"))
+	out, diags := runProvenUpdateApprove(t, c, state, proofID("echo x", machineID, checkScript))
 	if !diags.hasError() || !diags.errorNames("Promotion refused") {
 		t.Fatalf("update diags = %v, want a Promotion refused error", diags.diags)
 	}
@@ -680,7 +712,8 @@ func TestProvenUpdateWrongApproveThenCorrectPromotes(t *testing.T) {
 func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
-	f.handler = agentHandler(t, "echo promoted-by-test > /var/lib/demo/changed\n", nil)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
 	got, diags := runProvenCreate(t, c, provenPlan(machineID))
 	if diags.hasError() {
 		t.Fatalf("create: %v", diags.diags)
@@ -688,6 +721,12 @@ func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 	out, udiags := runProvenUpdateApprove(t, c, got, got.ProofID.ValueString())
 	if udiags.hasError() {
 		t.Fatalf("update: %v", udiags.diags)
+	}
+	if out.Status.ValueString() != provenStatusPromoted {
+		t.Errorf("status = %q, want promoted", out.Status.ValueString())
+	}
+	if got := fs.file(machineID, provenMarkerPath); got != out.ProofID.ValueString() {
+		t.Errorf("marker after promotion = %q, want the proof %q (the verified read-back)", got, out.ProofID.ValueString())
 	}
 	if left := len(f.points); left != 1 {
 		t.Fatalf("%d points before destroy, want the rollback point only", left)

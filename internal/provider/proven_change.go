@@ -53,11 +53,20 @@ const (
 	provenArtifactDir = "/root/change-artifacts"
 )
 
-// proofID is the first 12 hex characters of the change script's SHA-256:
-// the short, stable handle approve must name.
-func proofID(script string) string {
-	sum := sha256.Sum256([]byte(script))
-	return hex.EncodeToString(sum[:])[:12]
+// proofID is the first 12 hex characters of the change's SHA-256 — the
+// change script, the machine it was proven against and the check it ran
+// under, bound together so a proof cannot be carried to another machine or
+// another check by editing state. approve must name it; anyone who can edit
+// the approve variable can promote, so the binding is what the approve
+// names, not who typed it.
+func proofID(script, machineID, check string) string {
+	h := sha256.New()
+	h.Write([]byte(script))
+	h.Write([]byte{0})
+	h.Write([]byte(machineID))
+	h.Write([]byte{0})
+	h.Write([]byte(check))
+	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
 // provenChangeResource proves a machine change on forks before an approved
@@ -417,8 +426,15 @@ func (r *provenChangeResource) capturePoint(ctx context.Context, machineID, name
 }
 
 // forkFromPoint makes one helper fork: a copy of the point's boot disk and
-// a machine on it, waited until running. Both ids are recorded at once.
-func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name string, record *provenPrivate, described func() client.Described) (*client.Machine, string, error) {
+// a machine on it, waited until running. The fork joins no network: its
+// machine spec carries no NetworkID and no egress policy, so the helper is
+// unreachable from and to the target's network while it exists (it needs
+// none — the script travels in through exec and the artifacts out the same
+// way). Both ids are recorded at once. A point that carries disks besides
+// its boot disk is warned about and refused after the fork exists only when
+// the copy cannot proceed; the warning documents that the helper ran only
+// the boot disk's state.
+func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name string, record *provenPrivate, described func() client.Described, extraDisks *[]string) (*client.Machine, string, error) {
 	point, err := r.client.GetPoint(ctx, pointID)
 	if err != nil {
 		return nil, "", fmt.Errorf("read point %s: %w", pointID, err)
@@ -426,6 +442,11 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 	boot, ok := point.Disks["boot"]
 	if !ok || boot == "" {
 		return nil, "", fmt.Errorf("point %s holds no boot disk to fork from", pointID)
+	}
+	for dev, id := range point.Disks {
+		if dev != "boot" && id != "" && extraDisks != nil {
+			*extraDisks = append(*extraDisks, dev)
+		}
 	}
 	desc := described()
 	disk, err := r.client.CreateDisk(ctx, client.DiskSource{CopyOf: boot}, desc)
@@ -439,6 +460,12 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 		return nil, diskIDOf(disk), fmt.Errorf("copy the boot disk for fork %s: %w", name, err)
 	}
 	record.DiskIDs = append(record.DiskIDs, disk.ID)
+	// No NetworkID and no egress: the fork is born without a net device, so
+	// the machine's inherited identity (its inside environment, its address,
+	// anything its network reached) is exactly the captured machine's, and
+	// the helper's network reach is nothing while it exists. Identity
+	// inheritance is documented on the resource: a fork boots the point's
+	// full captured state.
 	m, err := r.client.CreateMachine(ctx, client.MachineSpec{
 		Start:     client.MachineStart{PointID: pointID, DiskID: disk.ID},
 		Described: desc,
@@ -769,6 +796,45 @@ func (r *provenChangeResource) ValidateConfig(ctx context.Context, req resource.
 				"to do that. Write a check that looks at the real thing the task is about — the service's "+
 				"answer, the file's contents, the marker's fields — and says on stdout what is wrong when it is.")
 	}
+	// A script that pipes a fetched script into a shell, or installs
+	// packages without a version pin, binds its proof to whatever the remote
+	// serves at run time — the proof then covers a moving target. This is a
+	// warning, not a refusal: a pinned, legitimate fetch may be exactly what
+	// the change is.
+	for _, attr := range []struct{ name, value string }{
+		{"task", cfg.Task.ValueString()},
+		{"agent_command", cfg.AgentCommand.ValueString()},
+	} {
+		if cfg.Task.IsNull() || cfg.Task.IsUnknown() || cfg.AgentCommand.IsNull() || cfg.AgentCommand.IsUnknown() {
+			continue
+		}
+		for _, w := range provenScriptLint(attr.value) {
+			resp.Diagnostics.AddAttributeWarning(path.Root(attr.name), "Change may not be reproducible", w)
+		}
+	}
+}
+
+// provenScriptLint returns warnings for patterns that bind a change's
+// behavior to an unpinned remote: piping a fetched script straight into a
+// shell, and a package install whose command line names no version pin
+// ('=' — pkg=1.2.3 for apt, pkg=1.2 for apk). Both make a later run do
+// something the earlier proof never covered.
+func provenScriptLint(s string) []string {
+	var out []string
+	low := strings.ToLower(s)
+	if (strings.Contains(low, "curl") || strings.Contains(low, "wget")) &&
+		(strings.Contains(low, "| sh") || strings.Contains(low, "|sh") ||
+			strings.Contains(low, "| bash") || strings.Contains(low, "|bash")) {
+		out = append(out, "pipes a fetched script straight into a shell; whatever the remote serves at "+
+			"run time is what runs and what the proof covers. Download first, verify a checksum, then run.")
+	}
+	if (strings.Contains(low, "apt-get install") || strings.Contains(low, "apt install") ||
+		strings.Contains(low, "apk add") || strings.Contains(low, "dnf install") ||
+		strings.Contains(low, "yum install")) && !strings.Contains(low, "=") {
+		out = append(out, "installs packages without a version pin; a later run gets different versions "+
+			"and the earlier proof says nothing about them. Pin versions for the proof to mean the same change every run.")
+	}
+	return out
 }
 
 func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -833,7 +899,7 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	// on stdin and the driver wraps its command; its artifacts come back on
 	// the exec's stdout.
 	forkA, _, err := r.forkFromPoint(ctx, proofPoint,
-		provenForkName(nameBase, provenForkAgent), &record, forkDesc)
+		provenForkName(nameBase, provenForkAgent), &record, forkDesc, nil)
 	if err != nil {
 		r.failCreate(ctx, resp, plan, nameBase, record, "Fork A failed", err)
 		return
@@ -865,11 +931,28 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	}
 
 	// Fork B: a clean fork of the same point. The script runs there without
-	// the agent, then the check; that is the proof.
+	// the agent, then the check; that is the proof. The promotion marker is
+	// written here too, before the script runs: identical to production's,
+	// so a script cannot tell fork B from production by probing the marker
+	// and behave differently — the fork the proof was earned on is
+	// environment-identical to the machine that will run it. It is removed
+	// with the fork, so it never reads as a promotion on anything else.
+	var extraDisks []string
 	forkB, _, err := r.forkFromPoint(ctx, proofPoint,
-		provenForkName(nameBase, provenForkProof), &record, forkDesc)
+		provenForkName(nameBase, provenForkProof), &record, forkDesc, &extraDisks)
 	if err != nil {
 		r.failCreate(ctx, resp, plan, nameBase, record, "Fork B failed", err)
+		return
+	}
+	if len(extraDisks) > 0 {
+		resp.Diagnostics.AddWarning("Point holds disks besides boot",
+			fmt.Sprintf("the captured point also holds %s; the proof fork ran the boot disk's state only. "+
+				"A change that must cover those disks needs a check that reads them in production.",
+				strings.Join(extraDisks, ", ")))
+	}
+	proofIDB := proofID(change, plan.MachineID.ValueString(), plan.Check.ValueString())
+	if err := writeMachineFileAtomic(ctx, r.client, forkB.ID, provenMarkerPath, proofIDB); err != nil {
+		r.failCreate(ctx, resp, plan, nameBase, record, "Stage the proof marker failed", err)
 		return
 	}
 	if err := writeMachineFile(ctx, r.client, forkB.ID, provenScriptPath, change); err != nil {
@@ -900,9 +983,10 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	}
 
 	model := plan
-	model.ID = types.StringValue("pcv-" + proofID(change))
+	proof := proofID(change, plan.MachineID.ValueString(), plan.Check.ValueString())
+	model.ID = types.StringValue("pcv-" + proof)
 	model.Script = types.StringValue(change)
-	model.ProofID = types.StringValue(proofID(change))
+	model.ProofID = types.StringValue(proof)
 	model.Status = types.StringValue(provenStatusProven)
 	model.RollbackPointID = types.StringNull()
 	model.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
@@ -1025,6 +1109,19 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 			out.Tags = plan.Tags
 		}
 	}
+	// The state's proof_id must still be this script's proof: a state edited
+	// by hand (or a provider bug) that renamed the proof could otherwise
+	// promote a script no fork ever proved. Recomputed before anything runs,
+	// against the machine and check the state names.
+	recomputed := proofID(state.Script.ValueString(), state.MachineID.ValueString(), state.Check.ValueString())
+	if recomputed != state.ProofID.ValueString() {
+		resp.Diagnostics.AddError("Proof integrity failed",
+			fmt.Sprintf("script, machine_id and check in state hash to proof %q, but state names proof %q: "+
+				"the state does not describe the proof it claims. Read the script from state, decide, and "+
+				"approve the proof_id the state reports — or replace the resource for a fresh capture.",
+				recomputed, state.ProofID.ValueString()))
+		return
+	}
 	approve := plan.Approve.ValueString()
 	if approve == "" {
 		// The approve was taken away again: the proof stays, the gate clears.
@@ -1064,7 +1161,6 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 				"proof_id.", approve, state.ProofID.ValueString()))
 		return
 	}
-
 	// A marker on production says another change ran here. This script's own
 	// marker with a matching .done stamp means the run completed: nothing
 	// runs twice. The check reads the machine, not the status: an approve
@@ -1282,13 +1378,17 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// touched. Its disk joins the record like every other helper disk and
 	// goes with the record's removals, not with the fork's.
 	forkC, forkCDisk, err := r.forkFromPoint(ctx, rollback,
-		provenForkName(nameBase, provenForkRetest), &record, forkDesc)
+		provenForkName(nameBase, provenForkRetest), &record, forkDesc, nil)
 	if err != nil {
 		out.Status = types.StringValue(provenStatusProven)
 		writeState()
 		resp.Diagnostics.AddError("Fork C failed", err.Error())
 		return
 	}
+	// The same marker production will hold, written before the re-test runs:
+	// the re-test fork is environment-identical to production at the moment
+	// the script runs there, so a script that probes the marker cannot tell
+	// the re-test from the real thing.
 	// removeForkC drops fork C's machine and its copied boot disk: the disk
 	// is a helper object of this apply the same way the fork is, so a
 	// successful promotion can not leave it behind in leftover_disks.
@@ -1314,6 +1414,10 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		out.Status = types.StringValue(provenStatusProven)
 		writeState()
 		resp.Diagnostics.AddError(summary, err.Error())
+	}
+	if err := writeMachineFileAtomic(ctx, r.client, forkC.ID, provenMarkerPath, state.ProofID.ValueString()); err != nil {
+		failC("Stage the proof marker failed", err)
+		return
 	}
 	if err := writeMachineFile(ctx, r.client, forkC.ID, provenScriptPath, state.Script.ValueString()); err != nil {
 		failC("Stage the change script failed", err)
@@ -1413,6 +1517,25 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		writeState()
 		resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
 			" — the production run passed and the machine holds its run proof; the next apply writes the stamp without running the script again.")
+		return
+	}
+	// Verified, not assumed: the marker and its stamp are read back once the
+	// promotion is done. The marker surviving the run is the record the next
+	// apply and the destroy path rely on; its content naming this proof is
+	// what ties both files to this change.
+	finalMarker, merr := readMarker(ctx, r.client, state.MachineID.ValueString())
+	if merr != nil {
+		writeState()
+		resp.Diagnostics.AddError("Verify promotion marker failed", merr.Error()+
+			" — the run passed and the stamp is written; the next apply verifies without running the script again.")
+		return
+	}
+	if finalMarker != state.ProofID.ValueString() {
+		writeState()
+		resp.Diagnostics.AddError("Promotion marker does not hold the proof",
+			fmt.Sprintf("after the run, the marker on production reads %q, not this change's proof %q: "+
+				"something on the machine moved it. The run itself passed; a human decides what stands.",
+				finalMarker, state.ProofID.ValueString()))
 		return
 	}
 	out.Status = types.StringValue(provenStatusPromoted)

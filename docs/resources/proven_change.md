@@ -13,7 +13,9 @@ captures a point of the target machine, forks a workshop from it where the
 extracts the change script the agent wrote, re-runs that exact script on a
 second, clean fork of the same point and runs `check` after it. Only when the
 check passes does the apply end with `status = "proven"`, the script and its
-`proof_id` (the first 12 characters of the script's SHA-256) in state.
+`proof_id` (the first 12 characters of the SHA-256 over the script, the
+target machine's id and the check — the proof is bound to the machine and
+check it was earned under) in state.
 Production is not mutated.
 
 A second apply with `approve = <proof_id>` captures a fresh rollback point of
@@ -116,14 +118,19 @@ resource "virtax_proven_change" "tls" {
 
 ## Attribute Reference
 
-- `id` (String) The change's id: `pcv-` followed by the script's `proof_id`.
+- `id` (String) The change's id: `pcv-` followed by the change's `proof_id`.
 - `script` (String) The change script exactly as it ran on the clean fork and
   in production — the thing a human reads before approving. Null until one is
   proven. (The agent's optional `verify.txt` note enters state only inside a
   failure message's tail, not as a state attribute.)
-- `proof_id` (String) The first 12 characters of the script's SHA-256: the
-  value `approve` must name, and what the promotion marker on production
-  holds. Null until a script is proven.
+- `proof_id` (String) The first 12 characters of the SHA-256 over the script,
+  the target machine's id and the check together: the value `approve` must
+  name, and what the promotion marker on production holds. Binding the three
+  means a proof cannot be carried to another machine or another check by
+  editing state — an update whose state no longer hashes to its own
+  `proof_id` is refused before anything runs. Whoever can edit the
+  `approve` variable can promote; the binding names *what* is approved,
+  not who approved it. Null until a script is proven.
 - `status` (String) `proven` once the script ran clean on the forks, `promoted`
   once an approved apply ran it on production, `needs_human` when it or the
   check failed in production (the rollback point is in `rollback_point_id`,
@@ -155,7 +162,11 @@ re-derived from the cluster. Apply a new capture instead.
   the `leftover_*` sets and the next apply or destroy retries them. When a
   failed create cannot remove its helpers either, the state goes out with
   those ids in the `leftover_*` sets, so the retry never depends on reading
-  a warning. A fork boots the point's full captured state — memory included:
+  a warning. A helper fork also carries no network device of its own: the
+  script travels in and the artifacts out through the exec stream, so the
+  fork's network reach is nothing while it exists. If the captured point
+  holds disks besides its boot disk, the fork runs the boot disk's state
+  only — the provider warns and the change should say so in its check. A fork boots the point's full captured state — memory included:
   the machine's environment variables, secret files and anything else in
   that snapshot are present inside every fork while it exists. Do not prove
   a change on a machine whose point you could not hand to the agent anyway.
@@ -172,7 +183,12 @@ re-derived from the cluster. Apply a new capture instead.
   in production. Both the marker and the stamp are written through a
   sibling temp file and a rename, so a torn write never leaves a half
   proof_id under the real name. The runner itself writes a run proof
-  (`.ran`, same proof_id) the moment the check passes. A second promotion
+  (`.ran`, same proof_id) the moment the check passes. The proof forks (B
+  and C) hold the **same marker, written before the script runs**, so a
+  script that probes the marker cannot tell the proof fork from production
+  and behave differently; the fork's marker is removed with the fork. After
+  a passing run the provider reads the marker back and verifies it still
+  names this proof_id before reporting `promoted`. A second promotion
   of the same script is a no-op; a promotion of another script is refused
   while the marker stands. A marker whose stamp is missing **or holds
   other content** is not a completed promotion: the next approved apply
@@ -190,3 +206,49 @@ re-derived from the cluster. Apply a new capture instead.
   with `virtax_point` (a manual restore), or replace the resource for a
   fresh proof. A `disapproved` status is different: it only marked one
   refused approve, and the matching approve after it promotes.
+
+## Honest limits
+
+What a proof covers — and what it does not. Read this before trusting
+`status = "proven"` for anything that matters.
+
+- **The proof is only as good as the check.** The provider proves that the
+  script's change made *this one check* pass on a fork of the captured
+  machine and in production. A check that also passes on a careless or
+  half-applied change makes the proof hollow; nothing in the provider can
+  tell a strong check from a weak one. Writing a check that can only pass
+  on the wanted end state is the human's part of the deal.
+- **The script can manipulate the check.** Script and check run on the
+  same machine, as the same root user. A script that edits the check's
+  inputs (overwrites the file the check reads, restarts the service the
+  check probes with a decoy, edits the check itself where it is staged)
+  makes a lying check pass. Reading the script — the thing `approve` is
+  for — is the real gate.
+- **An external payload is not bound by the proof.** A script that
+  downloads something at run time (`curl … | sh`, unpinned package
+  installs) proves whatever the remote served *that* time; the next run
+  can get something else and the earlier proof says nothing about it. The
+  provider warns at plan time when the task or agent command pipes a
+  fetched script into a shell or installs packages without a version pin;
+  a pinned fetch with a verified checksum is the fix.
+- **The captured snapshot is untrusted input for the agent.** The fork the
+  agent works in boots the point's full captured state — files, cron jobs,
+  anything the machine held. A machine an attacker could write to before
+  the capture gives the agent a workspace the attacker helped prepare.
+  Prove changes on machines you control the capture of.
+- **`approve` is a capability, not an identity.** The proof_id binds
+  script, machine and check; it does not bind a person. Anyone who can
+  set the `approve` variable can promote. Gate who runs applies with the
+  marker that holds the proof — the marker verifies, not the approver.
+- **No proof expiry.** A proof stands until the state changes: a script
+  proven against a machine's state last month is still `proven` today,
+  even if the machine has moved on since (the promotion re-runs the
+  script on a fresh fork of *today's* captured state, so the re-test
+  does cover the machine as it is now — but the create-phase proof
+  itself never goes stale on its own).
+- **`promoted` means the run passed, not that the change is still in
+  place.** Anything on the machine can undo the change after the run; the
+  marker and stamp record that the run happened and passed, and the
+  post-run read-back verifies the marker survived. They are not a
+  guarantee about the machine's current state — the `check` as a data
+  source or a periodic run is the tool for that.
