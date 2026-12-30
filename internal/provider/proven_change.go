@@ -386,11 +386,27 @@ func provenDescribed(name string, labels map[string]string, tags []string) clien
 	return client.Described{Name: &name, Labels: labels, Tags: tags}
 }
 
+// diskIDOf reads a disk's id back ("" when the object is nil): the id the
+// cluster already assigned survives a failed readiness wait or translation.
+func diskIDOf(d *client.Disk) string {
+	if d == nil {
+		return ""
+	}
+	return d.ID
+}
+
 // capturePoint captures one point of the production machine, recorded in
 // the cleanup record the moment its id is known.
 func (r *provenChangeResource) capturePoint(ctx context.Context, machineID, name string, record *provenPrivate, described func() client.Described) (string, error) {
 	p, err := r.client.CapturePoint(ctx, machineID, described())
 	if err != nil {
+		// The capture returns the created point beside some errors (a
+		// translation or readiness failure after the create itself held):
+		// its id goes into the record, so cleanup can still remove it.
+		if p != nil && p.ID != "" {
+			record.PointIDs = append(record.PointIDs, p.ID)
+			return p.ID, fmt.Errorf("capture point %s of %s: %w", name, machineID, err)
+		}
 		return "", fmt.Errorf("capture point %s of %s: %w", name, machineID, err)
 	}
 	if p == nil || p.ID == "" {
@@ -414,7 +430,13 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 	desc := described()
 	disk, err := r.client.CreateDisk(ctx, client.DiskSource{CopyOf: boot}, desc)
 	if err != nil {
-		return nil, "", fmt.Errorf("copy the boot disk for fork %s: %w", name, err)
+		// The disk create returns the created disk beside some errors (a
+		// readiness or translation failure after the create itself held):
+		// its id goes into the record, so cleanup can still remove it.
+		if disk != nil && disk.ID != "" {
+			record.DiskIDs = append(record.DiskIDs, disk.ID)
+		}
+		return nil, diskIDOf(disk), fmt.Errorf("copy the boot disk for fork %s: %w", name, err)
 	}
 	record.DiskIDs = append(record.DiskIDs, disk.ID)
 	m, err := r.client.CreateMachine(ctx, client.MachineSpec{
@@ -422,7 +444,12 @@ func (r *provenChangeResource) forkFromPoint(ctx context.Context, pointID, name 
 		Described: desc,
 	}, true)
 	if err != nil {
-		return nil, disk.ID, fmt.Errorf("fork %s from point %s: %w", name, pointID, err)
+		// Same for the fork machine: an id the cluster already assigned
+		// must reach the record even when the create errored after it.
+		if m != nil && m.ID != "" {
+			record.ForkIDs = append(record.ForkIDs, m.ID)
+		}
+		return m, disk.ID, fmt.Errorf("fork %s from point %s: %w", name, pointID, err)
 	}
 	record.ForkIDs = append(record.ForkIDs, m.ID)
 	return m, disk.ID, nil

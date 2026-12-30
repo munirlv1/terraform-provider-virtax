@@ -214,6 +214,14 @@ func egressFromProto(e *machinepb.Egress, name string) (*Egress, error) {
 					rule.Ports = append(rule.Ports, PortOrRange{Port: p.Port})
 				case *machinepb.PortOrRange_Ports:
 					rule.Ports = append(rule.Ports, PortOrRange{From: p.Ports.GetFrom(), To: p.Ports.GetTo(), IsSpan: true})
+				default:
+					// A port entry whose oneof this build does not name —
+					// the legacy unset oneof carries no bytes, a future
+					// variant's wire bytes stay behind as unknown fields —
+					// must not drop out of the list: the mapped rules would
+					// show fewer ports than the cluster holds and an update
+					// would overwrite the policy without them.
+					return nil, fmt.Errorf("net device %s: egress rule %d has a port entry of a kind this provider does not know; upgrade the provider to read it", name, i)
 				}
 			}
 			out.Rules = append(out.Rules, rule)
@@ -373,7 +381,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		if err != nil {
 			return nil, wrap("create machine", err)
 		}
-		return toMachine(placed)
+		m, terr := toMachine(placed)
+		if terr != nil {
+			return m, fmt.Errorf("create machine: %w", terr)
+		}
+		return m, nil
 	}
 	// One timeout covers follower startup, Create and the wait, so a stalled
 	// stream header or Create answer cannot outlive the configured wait.
@@ -394,9 +406,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 	if err != nil {
 		return nil, wrap("create machine", err)
 	}
-	m, err := toMachine(placed)
-	if err != nil {
-		return nil, fmt.Errorf("create machine: %w", err)
+	// Keep the created machine on a translation error so the provider can
+	// still record its ID in state and destroy can clean it up.
+	m, terr := toMachine(placed)
+	if terr != nil {
+		return m, fmt.Errorf("create machine: %w", terr)
 	}
 	asked := clusterpb.Doing_DOING_START
 	// Keep the created machine when the wait fails, so the provider can

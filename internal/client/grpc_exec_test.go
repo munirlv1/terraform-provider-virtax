@@ -127,6 +127,70 @@ func TestExecMachineEchoesStdin(t *testing.T) {
 	}
 }
 
+// execExitedServer answers every exec with the given Exited message, after
+// echoing nothing.
+type execExitedServer struct {
+	insidepb.UnimplementedInsideServer
+	exited *insidepb.Exited
+}
+
+func (s *execExitedServer) Exec(stream insidepb.Inside_ExecServer) error {
+	for {
+		if _, err := stream.Recv(); err != nil {
+			return nil
+		}
+		// The server cannot see the end marker's arrival from Recv alone;
+		// answering after the first request is enough for these tests.
+		return stream.Send(&insidepb.Written{Written: &insidepb.Written_Exited{Exited: s.exited}})
+	}
+}
+
+// An Exited carrying only a signal is a death by signal: the exit code
+// stays -1 (not exited) and Ok() is false — a signalled command must never
+// read as success.
+func TestExecMachineSignalledExitIsNotOk(t *testing.T) {
+	c := newExecClient(t, &execExitedServer{exited: &insidepb.Exited{
+		Exited: &insidepb.Exited_Signal{Signal: "SIGKILL"},
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := c.ExecMachine(ctx, "mch_1", []string{"true"}, nil, time.Second*20)
+	if err != nil {
+		t.Fatalf("ExecMachine: %v", err)
+	}
+	if res.ExitCode != -1 {
+		t.Errorf("exit code = %d, want -1 for a signalled command", res.ExitCode)
+	}
+	if res.Signal != "SIGKILL" {
+		t.Errorf("signal = %q, want SIGKILL", res.Signal)
+	}
+	if res.Ok() {
+		t.Error("a signalled command reads as Ok")
+	}
+}
+
+// An Exited with neither code nor signal set — an empty message, or a
+// variant this build does not name — is not an exit 0: the command's fate
+// stays unknown and Ok() is false.
+func TestExecMachineEmptyExitedIsNotOk(t *testing.T) {
+	c := newExecClient(t, &execExitedServer{exited: &insidepb.Exited{}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := c.ExecMachine(ctx, "mch_1", []string{"true"}, nil, time.Second*20)
+	if err != nil {
+		t.Fatalf("ExecMachine: %v", err)
+	}
+	if res.ExitCode != -1 {
+		t.Errorf("exit code = %d, want -1 for an Exited with no code", res.ExitCode)
+	}
+	if res.Signal != "" {
+		t.Errorf("signal = %q, want none", res.Signal)
+	}
+	if res.Ok() {
+		t.Error("an unknown-fate Exited reads as Ok (exit 0)")
+	}
+}
+
 // Output past the bound is dropped from the front, and the tail survives.
 func TestExecMachineBoundedOutput(t *testing.T) {
 	c := newExecClient(t, &execEchoServer{})

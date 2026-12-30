@@ -189,6 +189,28 @@ func TestEgressFromProtoUnknownVariant(t *testing.T) {
 	}
 }
 
+// A port entry of a kind the protos do not define (a newer cluster leaves
+// its wire bytes in unknown fields and the oneof unset) fails the read:
+// a port that silently dropped out of the mapped rules would let an update
+// overwrite the policy without it.
+func TestEgressFromProtoUnknownPortVariant(t *testing.T) {
+	future := &machinepb.PortOrRange{}
+	future.ProtoReflect().SetUnknown(protoreflect.RawFields{0x18, 0x01}) // field 3, value 1
+	if _, err := egressFromProto(&machinepb.Egress{Egress: &machinepb.Egress_Rules{Rules: &machinepb.Rules{
+		Rules: []*machinepb.Rule{{Action: machinepb.Rule_ACTION_ALLOW, To: "0.0.0.0/0",
+			Ports: []*machinepb.PortOrRange{{PortOrRange: &machinepb.PortOrRange_Port{Port: 443}}, future}},
+		}}}}, "net0"); err == nil || !strings.Contains(err.Error(), "port entry") {
+		t.Fatalf("unknown port variant = %v, want an error naming the port entry", err)
+	}
+	// A rule with no ports at all still maps.
+	got, err := egressFromProto(&machinepb.Egress{Egress: &machinepb.Egress_Rules{Rules: &machinepb.Rules{
+		Rules: []*machinepb.Rule{{Action: machinepb.Rule_ACTION_ALLOW, To: "0.0.0.0/0"}},
+	}}}, "net0")
+	if err != nil || len(got.Rules) != 1 || len(got.Rules[0].Ports) != 0 {
+		t.Fatalf("portless rule = %+v, %v", got, err)
+	}
+}
+
 // A machine whose net device holds an unreadable egress policy fails the
 // whole machine read, so no plan or update runs against a policy the
 // provider would have read as deny-all.
