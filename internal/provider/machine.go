@@ -316,15 +316,27 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "Whether the machine should be running. Defaults to true. Apply starts/stops it and waits for the phase.",
 			},
 			"phase": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "stopped, running, paused or hibernated, as last read.",
 			},
 			"on": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Worker node the machine is placed on.",
 			},
 			"ip_address": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Address of the first net device, when assigned.",
 			},
 		}),

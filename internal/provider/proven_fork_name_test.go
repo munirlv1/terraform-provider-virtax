@@ -93,3 +93,25 @@ func TestProvenCheckOutputTailTakesTheLastLine(t *testing.T) {
 		t.Errorf("lastLine cut = %d characters, want 300", len(got))
 	}
 }
+
+// The agent driver on fork A starts with set -e and clears the artifacts
+// directory before the agent runs: a stale change.sh from an earlier attempt
+// on the same fork must never be dumped as this run's artifact, and a failed
+// mkdir must abort the driver instead of dumping leftovers.
+func TestProvenAgentDriverClearsArtifactsFirst(t *testing.T) {
+	script := provenAgentDriver("run-agent")
+	lines := strings.Split(script, "\n")
+	if lines[0] != "set -e" {
+		t.Errorf("driver starts with %q, want set -e first so a failed mkdir aborts", lines[0])
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "rm -rf "+provenArtifactDir+"\nmkdir -p "+provenArtifactDir) {
+		t.Errorf("driver = %q, want the artifacts directory cleared before it is made", joined)
+	}
+	// The clear must come before the agent command, not after.
+	clear := strings.Index(joined, "rm -rf "+provenArtifactDir)
+	agent := strings.Index(joined, "run-agent")
+	if clear < 0 || agent < 0 || clear > agent {
+		t.Errorf("driver clears artifacts at %d, agent runs at %d: want clear first", clear, agent)
+	}
+}

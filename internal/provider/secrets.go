@@ -606,6 +606,21 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 	k, err := r.client.AuthorizeSSHKey(ctx, gateway, key, users,
 		client.Described{Name: namePtr(plan.Name)})
 	if err != nil && !alreadyThere(err) {
+		// A key the authorize *did* create before its error (a readiness or
+		// translation failure after the create held) must not be orphaned:
+		// revoke it before erroring, so a retry starts from a gateway that
+		// holds no half-made grant.
+		if k != nil && k.ID != "" {
+			if rerr := r.client.RevokeSSHKey(ctx, k.Gateway, k.ID); rerr != nil && !gone(rerr) {
+				diags.AddError("Authorize SSH key failed",
+					err.Error()+"\nthe cluster also holds the key this authorize made ("+k.ID+
+						" at "+k.Gateway+"), and revoking it failed: remove it with vx before retrying.")
+				return
+			}
+			diags.AddError("Authorize SSH key failed",
+				err.Error()+"\nthe key this authorize made ("+k.ID+") was revoked; the gateway holds none.")
+			return
+		}
 		diags.AddError("Authorize SSH key failed", err.Error())
 		return
 	}
@@ -616,6 +631,16 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 		}
 		held, ferr := r.client.GetSSHKey(ctx, gateway, key)
 		if ferr != nil {
+			// The duplicate report and the lookup disagree: the gateway said
+			// "already there", but the key cannot be found any more — it was
+			// revoked out of band between plan and apply. The error says so,
+			// without echoing the key text back.
+			if gone(ferr) {
+				diags.AddError("Authorize SSH key failed",
+					"the gateway reported this key as already present, but it holds no such key now: "+
+						"it was revoked out of band. Apply again to authorize it fresh.")
+				return
+			}
 			diags.AddError("Authorize SSH key failed", err.Error())
 			return
 		}
@@ -715,7 +740,7 @@ func (r *sshKeyResource) find(ctx context.Context, state sshKeyModel) (*client.S
 			return nil, err
 		}
 		if len(keys) != 1 {
-			return nil, fmt.Errorf("gateway %s holds %d keys matching %q, want exactly one", gateway, len(keys), look)
+			return nil, fmt.Errorf("gateway %s holds %d keys matching this key, want exactly one", gateway, len(keys))
 		}
 		if keys[0].ID != id && id != "" {
 			return nil, fmt.Errorf("gateway %s returned key ID %s, want %s", gateway, keys[0].ID, id)

@@ -733,7 +733,9 @@ Published on the Terraform Registry as
   the resource already holds — the cluster is not asked to clear it. This is
   Terraform's plan behavior for Optional+Computed, and it matters where a
   clear is meaningful: removing `users` from a `virtax_ssh_key` leaves the
-  authorized users in place; clearing `env` on a `virtax_machine` is a
+  authorized users in place (and an *omitted* `users` on a new key means ANY
+  user may sign in — an explicit `users = []` authorizes no one; write the
+  users you mean); clearing `env` on a `virtax_machine` is a
   replacement whose new request carries no variables, but omitting
   `secret_files` keeps the mounts. To clear, set the empty value explicitly
   where the API accepts one (`users = []`, `machine_id = ""` on a host or

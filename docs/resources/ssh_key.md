@@ -42,7 +42,7 @@ resource "virtax_ssh_key" "deploy" {
 
 ### Optional
 
-- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement. Omitting `users` later does not revoke users on the cluster: on an Optional+Computed attribute, an omission keeps the value the resource already holds (the old users stay authorized and stay in state). To sign nobody in but yourself, set the list you want.
+- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement. Omitting `users` later does not revoke users on the cluster: on an Optional+Computed attribute, an omission keeps the value the resource already holds (the old users stay authorized and stay in state). To sign nobody in but yourself, set the list you want. **`users = []` is not "any user":** an explicitly empty list authorizes the key for no one, while an omission means anyone may sign in — write the users you mean.
 - `name` (String) What to call the key. As with `users`, fixed when the key is authorized; changing it forces replacement. `name = ""` is the cluster's no-name and is kept in state.
 
 ### Read-Only

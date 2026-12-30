@@ -99,9 +99,18 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"ready": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"resolves": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 		}),
 	}

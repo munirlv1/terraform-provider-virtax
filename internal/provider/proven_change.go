@@ -291,13 +291,17 @@ func provenAgentStdin(task, llmKey, sshKey string) string {
 // the configuration can inject into the runner.
 
 // provenAgentDriver wraps agent_command on fork A: the artifacts directory
-// made, the command run, then the artifacts dumped base64 on stdout for the
-// provider to split out. Whatever the agent prints on stderr travels with
-// the exec error path, not into the artifacts.
+// cleared and made fresh (a stale change.sh from an earlier attempt on the
+// same fork must never be dumped as this run's artifact), the command run,
+// then the artifacts dumped base64 on stdout for the provider to split out.
+// Whatever the agent prints on stderr travels with the exec error path, not
+// into the artifacts. set -e comes first: a failed mkdir or clear aborts the
+// driver instead of leaving it to dump whatever an old run left behind.
 func provenAgentDriver(agentCommand string) string {
-	return "mkdir -p " + provenArtifactDir + "\n" +
+	return "set -e\n" +
+		"rm -rf " + provenArtifactDir + "\n" +
+		"mkdir -p " + provenArtifactDir + "\n" +
 		"cd " + provenArtifactDir + "\n" +
-		"set -e\n" +
 		agentCommand + "\n" +
 		"set +e\n" +
 		"for f in change.sh verify.txt; do\n" +

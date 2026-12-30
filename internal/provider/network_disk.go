@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -201,6 +202,12 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"ready": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"architecture": schema.StringAttribute{
 				Computed:      true,
@@ -219,6 +226,9 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"lost": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 				Description: "True when the worker that had the disk's newest writes lost its local store " +
 					"(virtax rules 12). The disk can only be removed while it is lost; every other use " +
 					"is refused by the cluster. When its worker's store serves the disk again it is " +
@@ -232,6 +242,9 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"doubtful": schema.StringAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. " +
 					"From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in " +
 					"and capturing a machine that has it are refused by the cluster.",

@@ -279,6 +279,15 @@ The change script plus check get **10 minutes** on each fork and in
 production. A change whose script legitimately needs longer cannot be
 proven by this resource — split it.
 
+The artifacts the agent writes (`change.sh`, `verify.txt`) are read back
+through the exec stream with a **4 MiB** cap: a larger dump fails the
+create. `agent_command` runs on a workshop fork booting the point's
+captured state, so whatever it needs must already be in that machine or
+fetchable from it — the provider hands the command only the task on stdin
+and the two credential lines after the marker (no environment, no extra
+files), and it must write the change script to
+`/root/change-artifacts/change.sh` and exit 0.
+
 ## Honest limits
 
 What a proof covers — and what it does not. Read this before trusting

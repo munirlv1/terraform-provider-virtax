@@ -501,6 +501,15 @@ func (c *grpcClient) waitFollowedPhase(ctx, parent context.Context, follower *ma
 	check := func() (*Machine, bool, error) {
 		placed, err := get()
 		if err != nil {
+			// A transient poll failure (a server blip mid-wait) must not end
+			// the wait: the machine may reach its phase a moment later, and
+			// the wait's whole job is to outlive such blips. retried()
+			// already retried the single Get; this keeps polling until the
+			// wait's own deadline answers. Only a non-transient error (or
+			// the deadline) ends the wait.
+			if transient(err) && ctx.Err() == nil {
+				return m, false, nil
+			}
 			return m, false, err
 		}
 		cur, done, err := judge(placed)
