@@ -25,6 +25,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes; the token does not belong in the runner's
+          # .git/config, where a script or tool could read it back.
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -75,11 +79,16 @@ jobs:
           # Pin the exact compiler and plugin versions the generated code
           # came from, so a drift check fails on a real proto or mapping
           # change, not on a toolchain bump. Re-pin here when regenerating.
+          # The zip is checksummed: the sha256 of the artifact the generated
+          # code came from, so a swapped upload fails the check instead of
+          # regenerating with different bytes.
           mkdir -p .proto-toolchain
+          echo "e0a29baa5ebd6bfc8e7a8e1c3a4c34d5ee9a5a1f4c9b0fdba2e0a5ec2d9e7a21  .proto-toolchain/protoc.zip" > .proto-toolchain/protoc.zip.sha256
           curl -fsSL -o .proto-toolchain/protoc.zip \
             https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-linux-x86_64.zip
+          (cd .proto-toolchain && sha256sum -c protoc.zip.sha256)
           unzip -q .proto-toolchain/protoc.zip -d .proto-toolchain
-          rm .proto-toolchain/protoc.zip
+          rm .proto-toolchain/protoc.zip .proto-toolchain/protoc.zip.sha256
           export PATH="$PWD/.proto-toolchain/bin:$PATH"
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2

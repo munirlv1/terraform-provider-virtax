@@ -9,8 +9,15 @@ description: |-
 
 A sign-in for a registry of private images. The password is not held here: it
 points at a secret in a `virtax_secret_store`; this resource stores only the
-reference, not the password. The secret store itself retains configured values
+reference, not the password. The store itself retains configured values
 in Terraform state, so protect that state.
+
+Ordering with private images: the credential must exist before a disk or
+machine that pulls a private image from its registry applies. In one
+configuration that order follows from `image = "ghcr.io/..."` plus the
+credential resource; when the pull happens in another configuration or
+module, make it explicit — the machine/disk resource takes
+`depends_on = [virtax_registry_credential.ghcr]`.
 
 ## Example Usage
 

@@ -240,7 +240,10 @@ cd examples/demo && terraform apply
 
 The override value is the directory containing `terraform-provider-virtax`,
 not the executable's path. Replace `/absolute/path/to/repository` above with
-the directory where the build command placed the binary.
+the directory where the build command placed the binary. Other documentation
+uses the same file: point `TF_CLI_CONFIG_FILE` at this one `/tmp/dev.tfrc`
+everywhere (the acceptance suite and `scripts/benchmark.sh` require the
+variable to be set; CI creates its own `dev.tfrc` in the workspace).
 
 ## Fork a machine from a point
 

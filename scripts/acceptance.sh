@@ -29,6 +29,22 @@ for tool in jq openssl python3 ssh-keygen; do
   command -v "$tool" >/dev/null 2>&1 || { echo "acceptance.sh needs $tool" >&2; exit 1; }
 done
 
+# Say which cluster this run targets — endpoint host only, never the key —
+# so an operator reading the log can tell a wrong-cluster run from a real
+# cleanup failure.
+endpoint_host=$(printf '%s' "$VIRTAX_API" | sed -e 's|^[a-z]*://||' -e 's|[:/].*||')
+echo "acceptance target: ${endpoint_host:-<unreadable>} (key not printed)"
+
+# Confirm the cluster identity before making anything: its build string is
+# what a log's inventory lines belong to, so a run against the wrong cluster
+# names itself instead of leaving acc-* objects somewhere unnoticed.
+if ! cluster_version=$("$VX" cluster version --json 2>/dev/null) ||
+   ! cluster_build=$(printf '%s' "$cluster_version" | jq -er '.build // empty'); then
+  echo "could not read the cluster's build; refusing to run against an unconfirmed cluster" >&2
+  exit 1
+fi
+echo "cluster build: $cluster_build"
+
 TMP=$(mktemp -d)
 PROXY_PID=""
 GATEWAY_ID=""
@@ -284,6 +300,18 @@ cleanup() {
         echo "leftover acc-* $kind objects remain (possibly from an earlier run)" >&2
         failed=1
       fi
+      # Anything the cluster holds now that the baseline did not is this
+      # run's leftover, whatever its name.
+      if ! extra=$(printf '%s' "$inventory" | jq -er --argjson base "${BASELINE[$kind]}" \
+        "[input.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not))] | length"); then
+        echo "cleanup: could not compare the $kind inventory against the baseline" >&2
+        failed=1
+      elif [ "$extra" != "0" ]; then
+        printf '%s' "$inventory" | jq -r --argjson base "${BASELINE[$kind]}" \
+          "[input.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not)) | (.name // .id)]" \
+          | while IFS= read -r obj; do echo "leftover $kind object from this run: $obj" >&2; done
+        failed=1
+      fi
     done
     if ! stores_inventory=$("$VX" secret store list --json); then
       echo "cleanup: could not list secret stores for final verification" >&2
@@ -307,6 +335,19 @@ cleanup() {
         echo "leftover acc-* secret stores or credentials remain (possibly from an earlier run)" >&2
         failed=1
       fi
+      for pair in "secret store:$stores_inventory:stores" "registry-credential:$credentials_inventory:credentials"; do
+        kind=${pair%%:*}; rest=${pair#*:}; collection=${rest%%:*}; body=${rest#*:}
+        if ! extra=$(printf '%s' "$body" | jq -er --argjson base "${BASELINE[$kind]}" \
+          "[input.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not))] | length"); then
+          echo "cleanup: could not compare the $kind inventory against the baseline" >&2
+          failed=1
+        elif [ "$extra" != "0" ]; then
+          printf '%s' "$body" | jq -r --argjson base "${BASELINE[$kind]}" \
+            "[input.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not)) | (.name // .id)]" \
+            | while IFS= read -r obj; do echo "leftover $kind object from this run: $obj" >&2; done
+          failed=1
+        fi
+      done
     fi
     for pair in ${TRACKED_IDS[@]+"${TRACKED_IDS[@]}"}; do
       kind=${pair%%|*}
@@ -367,10 +408,26 @@ cleanup() {
   fi
   return 0
 }
+# shellcheck disable=SC2154  # cleanup_rc is assigned and read in this trap
 trap 'rc=$?; cleanup_rc=0; cleanup "$rc" || cleanup_rc=$?; if [ "$rc" -eq 0 ]; then rc=$cleanup_rc; fi; exit "$rc"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+# Baseline inventories: what the cluster held before this run. The final
+# sweep compares each collection against this baseline, so leftovers of ANY
+# name from this run are caught — an acc-* check alone would miss a leftover
+# whose name does not follow the prefix. A collection that cannot be read
+# fails the run here rather than leaving the sweep blind.
+declare -A BASELINE=()
+for kind in machine network disk port point host gateway "secret store" registry-credential; do
+  if ! baseline=$("$VX" "$kind" list --json 2>/dev/null) ||
+     ! printf '%s' "$baseline" | jq -e "if type == \"object\" then . else error end" >/dev/null; then
+    echo "could not read the $kind baseline inventory; refusing to run without it" >&2
+    exit 1
+  fi
+  BASELINE[$kind]=$baseline
+done
 
 RANGE=$("$VX" range list --json | jq -r '[.ranges[] | select(.use == "ports")][0].name')
 [ -n "$RANGE" ] && [ "$RANGE" != "null" ]
@@ -1836,7 +1893,7 @@ start_window() {
     "$VX" machine start "$id" >/dev/null 2>&1
     window=$("$VX" machine get "$id" --json | jq -r '.phase + "/" + .wanted')
     if [ "$window" = "stopped/running" ]; then
-      echo "start window: $window"
+      echo "start window: $window (attempt $attempt)"
       return 0
     fi
     "$VX" machine stop "$id" --wait >/dev/null 2>&1
@@ -2153,7 +2210,8 @@ if "$VX" machine exec "$TGT" -- test -f /root/proven-change/change.sh 2>/dev/nul
 fi
 "$VX" machine exec "$TGT" -- sh -c 'test "$(cat /var/lib/demo/marker)" = proven-live'
 # The scenario's own target and disk go last through the provider: the
-# suite's final inventory sweep allows no acc-* object anywhere.
+# suite's final inventory sweep allows no acc-* object anywhere, and catches
+# ANY name the baseline did not hold.
 "$TF" destroy -auto-approve -no-color >/dev/null
 
 echo "== disk exactly-one and size validators =="
