@@ -186,10 +186,12 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"url": schema.StringAttribute{
 				Optional:      true,
+				Sensitive:     true,
 				Validators:    []validator.String{httpsURL{}},
 				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
 				Description: "Public URL serving a raw disk image, held byte for byte. A value that is not known " +
-					"at plan time plans the replacement too, as for image.",
+					"at plan time plans the replacement too, as for image. Treated as sensitive: a URL may " +
+					"carry credentials in its userinfo.",
 			},
 			"copy_of": schema.StringAttribute{
 				Optional:      true,

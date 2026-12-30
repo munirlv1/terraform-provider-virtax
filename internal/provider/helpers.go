@@ -1030,8 +1030,19 @@ func (httpsURL) ValidateString(_ context.Context, req validator.StringRequest, r
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid image URL",
-			fmt.Sprintf("%q is not an https:// URL: the raw image source must be fetched over HTTPS, as in https://example.com/boot.qcow2.", value))
+			fmt.Sprintf("%s is not an https:// URL: the raw image source must be fetched over HTTPS, as in https://example.com/boot.qcow2.", redactUserInfo(value)))
 	}
+}
+
+// redactUserInfo hides any user:password@ userinfo in a URL so an error that
+// quotes it back does not leak the credentials into a log.
+func redactUserInfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = url.User("***")
+	return u.String()
 }
 
 // noPrivateKey rejects key material that looks like a private key. A public
