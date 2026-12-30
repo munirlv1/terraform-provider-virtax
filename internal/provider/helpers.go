@@ -878,6 +878,26 @@ func (v nonEmptyString) ValidateString(_ context.Context, req validator.StringRe
 // intBetween validates that an integer attribute is within [low, high].
 type intBetween struct{ low, high int64 }
 
+// intAtLeast validates that an integer attribute is at least low. Used for
+// the provider's timeouts: a negative value is a typo, not the default.
+type intAtLeast struct{ low int64 }
+
+func (a intAtLeast) Description(_ context.Context) string {
+	return fmt.Sprintf("must be at least %d", a.low)
+}
+
+func (a intAtLeast) MarkdownDescription(ctx context.Context) string { return a.Description(ctx) }
+
+func (a intAtLeast) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if v := req.ConfigValue.ValueInt64(); v < a.low {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid value",
+			fmt.Sprintf("must be at least %d, got %d.", a.low, v))
+	}
+}
+
 func (b intBetween) Description(_ context.Context) string {
 	return fmt.Sprintf("must be between %d and %d", b.low, b.high)
 }

@@ -46,6 +46,11 @@ type fakeCluster struct {
 	machines   map[string]*clusterpb.Placed
 	points     map[string]*machinepb.Point
 	registries map[string]*machinepb.RegistryCredential
+	// version, rules and raising are what the fake's Version RPC answers:
+	// the build string the provider's Configure grounds on.
+	version string
+	rules   uint32
+	raising bool
 	// execs records one entry per inside Exec stream the fake served: the
 	// machine asked for, the stdin fed, and what the command printed and
 	// exited with. handler decides what a stream answers.
@@ -80,6 +85,8 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 		machines:   map[string]*clusterpb.Placed{},
 		points:     map[string]*machinepb.Point{},
 		registries: map[string]*machinepb.RegistryCredential{},
+		version:    "0.1.26",
+		rules:      14,
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -755,10 +762,22 @@ func (s *fakePoints) Unpin(ctx context.Context, req *pointctlpb.UnpinRequest) (*
 // fakeClusterEvents is the clusterpb.ClusterServer half: acknowledge the
 // subscription, then hold the stream open until the client hangs up. No event
 // ever arrives — the fake lands every phase move at once, so a wait is
-// answered by the first Get and never follows the stream.
+// answered by the first Get and never follows the stream. Version answers
+// with the fake's build, so a Configure against the fake can exercise the
+// provider's version grounding.
 type fakeClusterEvents struct {
 	f *fakeCluster
 	clusterctlpb.UnimplementedClusterServer
+}
+
+func (s *fakeClusterEvents) Version(ctx context.Context, req *clusterctlpb.VersionRequest) (*clusterctlpb.VersionAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	ans := &clusterctlpb.VersionAnswer{Build: s.f.version, Rules: s.f.rules}
+	if s.f.raising {
+		ans.Raise = &clusterctlpb.Raise{}
+	}
+	return ans, nil
 }
 
 func (s *fakeClusterEvents) Events(req *clusterctlpb.EventsRequest, srv grpc.ServerStreamingServer[clusterctlpb.Event]) error {

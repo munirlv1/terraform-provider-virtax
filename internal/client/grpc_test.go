@@ -30,9 +30,23 @@ func TestDialTarget(t *testing.T) {
 	if err != nil || target != "[::1]:8443" {
 		t.Fatalf("https [::1]:port = %q, %v", target, err)
 	}
-	for _, bad := range []string{"", "https://host/path", "grpc://host"} {
+	// Hostile or mistyped endpoints are refused at dial time, before any
+	// call: empty hosts, out-of-range ports, userinfo, query, fragment.
+	for _, bad := range []string{
+		"", "https://", "https:///x", "https://:443",
+		"https://user:pass@host", "https://host?x=1", "https://host#frag",
+		"https://host:0", "https://host:99999", "https://host:abc",
+		"user@host", "host:0", "host:99999", "host:abc", "https://host/path",
+		"grpc://host",
+	} {
 		if _, _, err := dialTarget(Config{Endpoint: bad}); err == nil {
 			t.Errorf("dialTarget(%q) succeeded, want an error", bad)
+		}
+	}
+	// The benign spellings still dial.
+	for _, good := range []string{"host", "10.0.0.10", "host:7400"} {
+		if _, _, err := dialTarget(Config{Endpoint: good}); err != nil {
+			t.Errorf("dialTarget(%q) failed: %v", good, err)
 		}
 	}
 }

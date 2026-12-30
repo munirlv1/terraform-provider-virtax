@@ -84,9 +84,11 @@ func (c *grpcClient) PointPort(ctx context.Context, id string, target *PortTarge
 
 func (c *grpcClient) AllowPort(ctx context.Context, id string, from []string) (*PublicPort, error) {
 	req := &portpb.AllowRequest{Port: id}
-	if len(from) > 0 {
-		req.From = &machinepb.AddressBlocks{Blocks: from}
-	}
+	// Always send the wrapper, empty included: an omitted From is the
+	// proto's unset, which a server is free to read as "leave the allow-list
+	// alone" — the opposite of clearing it. An explicit empty wrapper says
+	// "nobody may reach this port".
+	req.From = &machinepb.AddressBlocks{Blocks: from}
 	return getOne(ctx, "allow public port", grpcCall(c.ports.Allow), req, toPort)
 }
 
