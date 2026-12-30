@@ -82,13 +82,15 @@ key, or the network by using a deterministic TEST AGENT; swap its
 - **Credentials are handled, not hidden.** The agent's LLM and SSH keys come
   from the provider's environment (`VIRTAX_AGENT_LLM_KEY`,
   `VIRTAX_AGENT_SSH_KEY`), travel to the agent on stdin, and a script or
-  output that carries one is rejected before anything is proven.
+  verify output whose exact bytes carry one is rejected before anything is
+  proven.
 
 Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
 acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`) plus a
 full deterministic `virtax_proven_change` live cycle — prove, promote,
-no-op re-assert, labels change in place, destroy with a clean inventory
-(that scenario now lives in `scripts/acceptance.sh`, as scenario 27). The
+no-op re-assert, labels change in place, destroy with a clean inventory —
+run on the same cluster on 2026-12-30 (that scenario now lives in
+`scripts/acceptance.sh`, as the suite's 25th of 27). The
 provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
 verification are below, in "Hackathon scope and verification".
@@ -278,7 +280,7 @@ The hackathon included verification work, with the following scope and limits:
 - The live acceptance suite,
   [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 27 scenario
   sections including the demo stack and the full `virtax_proven_change`
-  live cycle), applies real resources against a cluster
+  live cycle as the suite's 25th), applies real resources against a cluster
   you provide and is run manually
   ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
   not on every push. Most scenarios end with a clean plan and a destroy;
@@ -311,7 +313,8 @@ The hackathon included verification work, with the following scope and limits:
   active), and again against virtax 0.1.26 on 2026-12-29 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
   active), with the `virtax_proven_change` live cycle added to the suite
-  afterwards and run green against the same cluster (scenario 27); no
+  afterwards and run green against the same cluster on 2026-12-30 (the
+  suite's 25th scenario of 27); no
   logs or
   other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
@@ -637,7 +640,7 @@ same name, the data source returns an error asking for the `id` instead.
   an analysis machine from it, and keeps the machine's public port a
   detachable resource a second configuration can read by name.
 - `examples/migration-dry-run` — captures the app machine before a migration
-  and rehearses the steps on a fork, leaving the app machine untouched.
+  and rehearses the steps on a fork, leaving the app machine unmutated.
 - `examples/pr-preview` — a per-PR preview machine behind a public port, with
   a fork of the last known-good build to compare against; one stack per PR
   number.
@@ -670,7 +673,8 @@ Published on the Terraform Registry as
   virtax cluster's control API; it does not install or bootstrap a cluster
   (that is `virtaxinstall`'s job).
 - **Resource coverage.** Networks, disks, machines, points, hosts, public
-  ports, secret stores, SSH keys, and registry credentials are implemented,
+  ports, secret stores, SSH keys, registry credentials, and proven changes
+  are implemented,
   plus `egress_all`/`egress_rules` on `virtax_machine`. Gateways (as their own
   resource), zones, certificates, machine move/back, and EFI-specific options
   are not exposed yet; a gateway is managed with `vx` and its keys with

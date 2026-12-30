@@ -29,8 +29,8 @@ unknown values, imports, and drift.
 
 Every behaviour fix landed with a unit test where the framework allows one,
 and behaviour fixes carried a live scenario in `scripts/acceptance.sh`, which
-applies real resources against a running cluster and ends by checking the
-cluster's inventories are empty again. The suite's coverage is not uniform —
+applies real resources against a running cluster and ends with an inventory
+check that fails for any leftover of its own. The suite's coverage is not uniform —
 its own README section lists what it does not exercise live.
 
 ## Verification
@@ -39,8 +39,11 @@ its own README section lists what it does not exercise live.
 - `terraform fmt -check` and `terraform validate` over the examples — clean.
 - `scripts/acceptance.sh` — all scenarios pass against a live virtax
   cluster (latest full run: virtax 0.1.26, rules 14, 2026-12-29, 26 scenarios
-  plus the proven-change cycle; author-reported, no logs retained); the suite
-  leaves no `acc-*` resource behind.
+  plus the proven-change cycle, run green against the same cluster on
+  2026-12-30; author-reported, no logs retained); the final inventory check
+  fails for leftover `acc-`-prefixed objects and tracked IDs — it does not
+  require every inventory to be empty, only that the suite leaves nothing
+  of its own behind.
 
 The full per-release history is in `CHANGELOG.md`; per-resource behaviour is
 in `docs/`.

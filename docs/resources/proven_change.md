@@ -14,7 +14,7 @@ extracts the change script the agent wrote, re-runs that exact script on a
 second, clean fork of the same point and runs `check` after it. Only when the
 check passes does the apply end with `status = "proven"`, the script and its
 `proof_id` (the first 12 characters of the script's SHA-256) in state.
-Production is not touched.
+Production is not mutated.
 
 A second apply with `approve = <proof_id>` captures a fresh rollback point of
 production, re-runs the same script once more on a third fork, then writes a
@@ -40,10 +40,12 @@ replace the resource.
 The agent's LLM API key and SSH key come from the provider's own environment
 (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`), travel to the agent on its
 standard input, and are refused from the change script and its verify output:
-a script or verify output that carries one is rejected before anything is
-proven. When a failed agent run quotes its own output in the error, the
-credentials are redacted from the quote. No credential, and no agent output
-beyond the script and its verify note, enters the state.
+a script or verify output whose exact bytes carry one is rejected before
+anything is proven (a transcript that merely discusses credentials is not
+matched). When a failed agent run quotes its own output in the error, the
+credentials are redacted from the quote. No credential enters the state, and
+no agent output beyond the change script — the verify note only ever sits
+inside a failure message.
 
 Every change to this resource other than `approve` — and to `name`,
 `labels` and `tags` — replaces it: the proof is tied to the exact task,
