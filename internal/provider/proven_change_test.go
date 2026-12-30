@@ -124,28 +124,51 @@ func (fs *fakeFS) handle(e *fakeExec) fakeExecAnswer {
 			m[path] = string(e.Stdin)
 		}
 		return fakeExecAnswer{}
+	case strings.Contains(cmd, "mv -f ") && strings.HasPrefix(cmd, "sh -c mv -f "): // the provider's own atomic rename into place (the runner's mv lives inside its sh -c text and is interpreted by the runner case)
+		src := singleQuotedPathAfter(cmd, "mv -f ")
+		dst := singleQuotedPathAfter(cmd[strings.Index(cmd, src)+len(src):], " ")
+		if src != "" && dst != "" {
+			m[dst] = m[src]
+			delete(m, src)
+		}
+		return fakeExecAnswer{}
 	case strings.Contains(cmd, "rm -f "): // a file removal
 		if path := singleQuotedPathAfter(cmd, "rm -f "); path != "" {
 			delete(m, path)
 		}
 		return fakeExecAnswer{}
+	case strings.Contains(cmd, "cat "+provenMarkerPath+".done"): // the stamp read (before the marker read: the paths share a prefix)
+		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".done"])}
+	case strings.Contains(cmd, "cat "+provenMarkerPath+".ran"): // the run-proof read (same prefix trap)
+		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".ran"])}
 	case strings.Contains(cmd, "cat "+provenMarkerPath): // the marker read
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath])}
-	case strings.Contains(cmd, "test -f "+provenMarkerPath+".done"):
-		if _, ok := m[provenMarkerPath+".done"]; ok {
-			return fakeExecAnswer{stdout: []byte("yes\n")}
-		}
-		return fakeExecAnswer{}
 	case strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]"): // the runner
-		return fs.run(m, checkOfRunner(e.Command[len(e.Command)-1]))
+		check := checkOfRunner(e.Command[len(e.Command)-1])
+		// The production runner carries the proof_id in its own `.ran`
+		// write; the test checks' text never holds a proof-shaped tail, so
+		// the last proof_id-like word in the runner text is the one the
+		// runner was given to write. The provider's runner embeds exactly
+		// one `printf '%s' <proof>` before the mv — read it from there.
+		proof := ""
+		if i := strings.Index(cmd, "printf '%s' "); i >= 0 {
+			rest := cmd[i+len("printf '%s' "):]
+			if j := strings.IndexByte(rest, ' '); j >= 0 {
+				proof = rest[:j]
+			}
+		}
+		return fs.run(m, check, proof)
 	}
 	return fakeExecAnswer{}
 }
 
 // run is the runner's effect on one machine's files; check is the runner's
-// embedded check text. The runner writes no stamp: the provider does, after
-// the run passed (the stamp write reaches the model as a plain file write).
-func (fs *fakeFS) run(m map[string]string, check string) fakeExecAnswer {
+// embedded check text. The runner writes no completion stamp: the provider
+// does, after the run passed. When runProof is non-empty (the production
+// runner carries the proof_id), the runner's own step is modeled too: right
+// after the check passes, the proof lands in `<marker>.ran` — the
+// machine-side evidence a stamp-only retry finishes from.
+func (fs *fakeFS) run(m map[string]string, check, runProof string) fakeExecAnswer {
 	script, ok := m[provenScriptPath]
 	if !ok {
 		return fakeExecAnswer{code: 3, stdout: []byte("PROVEN:FAIL no change script at " + provenScriptPath + "\n")}
@@ -160,6 +183,9 @@ func (fs *fakeFS) run(m map[string]string, check string) fakeExecAnswer {
 		if m[path] != want {
 			return fakeExecAnswer{code: 1, stdout: []byte("CHECK-FAIL: " + path + " says '" + m[path] + "'\n")}
 		}
+	}
+	if runProof != "" {
+		m[provenMarkerPath+".ran"] = runProof
 	}
 	return fakeExecAnswer{stdout: []byte("CHECK-OK\nPROVEN:OK\n")}
 }

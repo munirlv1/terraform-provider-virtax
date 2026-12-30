@@ -19,11 +19,23 @@ Production is not touched.
 A second apply with `approve = <proof_id>` captures a fresh rollback point of
 production, re-runs the same script once more on a third fork, then writes a
 promotion marker on production and runs script and check there. That ends
-with `status = "promoted"`. Any failure of the script or the check in
-production ends with `status = "needs_human"` and the rollback point in
-`rollback_point_id` — the provider never rolls back by itself. An approve
-that is set on the first apply is refused: nothing is proven yet, so there
-is no proof_id to name.
+with `status = "promoted"`. A failure of the script or the check **in the
+run itself** ends with `status = "needs_human"` and the rollback point in
+`rollback_point_id` — the provider never rolls back by itself. A failure
+around the run (staging the files, writing the marker, writing the
+completion stamp after a passing run) keeps `status = "proven"` instead:
+the proof stands and the next apply retries the promotion — when the run
+itself passed and only the stamp write died, the retry finishes from the
+machine's run proof (`.ran`, written by the runner the moment the check
+passed) without running the script again. An approve that is set on the
+first apply is refused: nothing is proven yet, so there is no proof_id to
+name.
+
+Every helper name, label and tag travels to the cluster, but `name`,
+`labels` and `tags` are also configuration an Update applies in place — on
+every Update path, including an approve taken away (empty) and an approve
+refused as wrong: only `machine_id`, `task`, `agent_command` and `check`
+replace the resource.
 
 The agent's LLM API key and SSH key come from the provider's own environment
 (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`), travel to the agent on its
@@ -154,16 +166,22 @@ re-derived from the cluster. Apply a new capture instead.
 - The promotion marker (`/var/lib/proven-change/marker`) holds the promoted
   script's `proof_id`, and the `.done` file next to it carries the same
   `proof_id`; it is written only after the script and the check passed
-  in production. A second
-  promotion of the same script is a no-op; a promotion of another script is
-  refused while the marker stands. A marker without the `.done` file is a
-  run that never completed: the next approved apply runs the script again
-  instead of claiming the promotion, and the rollback point that predates
-  the run is kept.
+  in production. Both the marker and the stamp are written through a
+  sibling temp file and a rename, so a torn write never leaves a half
+  proof_id under the real name. The runner itself writes a run proof
+  (`.ran`, same proof_id) the moment the check passes. A second promotion
+  of the same script is a no-op; a promotion of another script is refused
+  while the marker stands. A marker whose stamp is missing **or holds
+  other content** is not a completed promotion: the next approved apply
+  runs the script again — unless the machine's run proof names this
+  proof_id, in which case only the stamp is written, without a second run
+  of the script. The rollback point that predates the run is kept.
 - A failure staging the files in production (the script or the marker
-  write) or writing the `.done` stamp after a passing run leaves the status
-  `proven`: the proof stands and the next apply retries the promotion. Only
-  a failed script or check run ends `needs_human`.
+  write, or clearing a stale stamp) or writing the `.done` stamp after a
+  passing run leaves the status `proven`: the proof stands and the next
+  apply retries the promotion — writing only the stamp when the machine's
+  run proof (`.ran`) shows the run itself passed. Only a failed script or
+  check run ends `needs_human`.
 - `needs_human` is a decision for a person: no apply promotes it again, even
   with the matching approve. Roll production back from the rollback point
   with `virtax_point` (a manual restore), or replace the resource for a
