@@ -10,7 +10,9 @@ The virtax provider manages resources on a running [virtax](https://github.com/b
 cluster through its gRPC control API. It supports networks, disks, OCI/EFI
 machines, point/fork snapshots, DNS hosts, public ports, net-device egress
 rules, secret stores, registry credentials, and SSH keys at a gateway, plus
-read-only data sources for existing objects.
+read-only data sources for existing objects. `virtax_proven_change` proves a
+machine change on forks of the machine and promotes it to production only
+after a human approves the proven script.
 
 ## Example Usage
 

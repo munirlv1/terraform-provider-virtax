@@ -28,7 +28,7 @@ carries the exact proven script to production.
    of the same point, and the `check` runs after it. Only a green check ends
    the apply with `status = "proven"` — the script and its `proof_id` (the
    first 12 hex characters of the script's SHA-256) land in state, and
-   production was never touched.
+   production has not been mutated by the provider.
 3. **Promote, with a human in the loop.** A second apply with
    `approve = <proof_id>` captures a fresh rollback point of production,
    re-tests the same script on a third fork, then runs script and check on
@@ -363,8 +363,10 @@ Design choices:
 
 ## Importing existing resources
 
-All resources support `terraform import <resource_address> <id>` (and, for
-some, a name; see the table under "Pins, resize, and import by name"):
+All resources support `terraform import <resource_address> <id>` except
+`virtax_proven_change` (its proof lives in its state and cannot be re-derived
+from the cluster; apply a new capture instead) — and, for some, a name; see
+the table under "Pins, resize, and import by name":
 
 ```sh
 terraform import virtax_network.app net_...
@@ -412,6 +414,7 @@ Per-resource details, examples, and import formats live in
 | `virtax_secret_store` | A store of secret values | Values are write-only and always `Sensitive`; `secret_names` reports names, never values. |
 | `virtax_registry_credential` | A private-registry sign-in | Stores a secret reference, not the password; a referenced secret store still retains its values in Terraform state. |
 | `virtax_ssh_key` | A public key at an SSH gateway | Authorized via `Gateway/Authorize`, revoked on destroy; a typed `KeyTwice` duplicate is refused rather than adopted during create; key identity ignores comments; Read is ID-first with public-key fallback. |
+| `virtax_proven_change` | A machine change proven on forks before an approved apply promotes it | No import (the proof lives in its state); `approve` promotes, `rollback_point_id` is the escape hatch. |
 
 All resources expose `name`, and all but `virtax_ssh_key` also expose `labels`
 and `tags` (updated in place), computed when omitted so inherited labels are
@@ -623,6 +626,8 @@ same name, the data source returns an error asking for the `id` instead.
 
 - `examples/demo` — network + nginx image disk + running machine. Copy its
   `main.tf`, export `VIRTAX_API`/`VIRTAX_API_KEY`, apply.
+- `examples/proven-change` — a deterministic TEST AGENT proves a marker-file
+  change on forks; the approve promotes it. Runs with no LLM, key, or network.
 - `examples/web-server` — an nginx machine behind a public port, a point
   captured before a simulated upgrade, and a fork booted from it. `curl` the
   public port and fork from the point. See its README.

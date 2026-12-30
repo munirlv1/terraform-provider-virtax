@@ -27,8 +27,8 @@ in-memory fake of the control API
 with full CRUD/import lifecycles for network, disk, and machine in
 [`internal/provider/integration_test.go`](internal/provider/integration_test.go).
 CI runs on pushes to `main` and
-pull requests: formatting, build, vet, unit tests, lint, govulncheck
-(non-blocking), and the provider binary build.
+pull requests: formatting, build, vet, unit tests, lint, govulncheck, and
+the provider binary build — every check blocking.
 
 ## Acceptance tests need a cluster
 
