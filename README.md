@@ -391,7 +391,10 @@ Design choices:
   (`api_key` or `VIRTAX_API_KEY`), not resource-state attributes. Secret store
   values are write-only and `Sensitive`; the API reads back names only.
   Registry credentials store a secret reference, not its password. Secret-store
-  values still live in Terraform state — encrypt state at rest. `Sensitive`
+  values still live in Terraform state — encrypt state at rest, and put state
+  in a remote backend with locking before the first apply (the
+  [getting-started guide](docs/guides/getting-started.md) walks through the
+  setup). `Sensitive`
   controls Terraform's normal rendering, not arbitrary server errors or debug
   logs. A machine's plaintext `env` map is **not** `Sensitive`: its values are
   in state in the clear (use `env_secret` for anything that must not be).

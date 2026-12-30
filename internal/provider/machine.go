@@ -1197,6 +1197,36 @@ func (r *machineResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Read machine failed", err.Error())
 		return
 	}
+	// A machine without a boot disk can no longer boot: whatever removed the
+	// disk out of band left a machine this resource cannot restart or
+	// resize meaningfully. That is drift, not a vanished resource — the
+	// machine itself is still there, so the read does not drop it and does
+	// not fail: it reports, and the state keeps describing the machine as
+	// it is.
+	if m.BootDiskID == "" {
+		resp.Diagnostics.AddWarning("Boot disk is gone",
+			fmt.Sprintf("the machine's boot disk is no longer attached (the cluster reports no boot disk for %s): "+
+				"it may have been removed out of band. The machine can no longer start. Remove the machine, or "+
+				"re-point it at a new disk, outside this resource — neither is something an update can do.",
+				m.ID))
+	}
+	// Devices besides the boot disk and the first net device are real
+	// cluster state this provider cannot see, update or remove: a machine
+	// that carries them warns loudly instead of letting a plan that says
+	// "one disk, one net" stand in for a machine that holds more.
+	if len(m.ExtraBlocks) > 0 || len(m.ExtraNets) > 0 {
+		detail := "the cluster reports devices on this machine outside this resource's boot disk (disk_id) and " +
+			"first net device (network_id):"
+		if len(m.ExtraBlocks) > 0 {
+			detail += "\n  block devices: " + strings.Join(m.ExtraBlocks, ", ")
+		}
+		if len(m.ExtraNets) > 0 {
+			detail += "\n  net devices: " + strings.Join(m.ExtraNets, ", ")
+		}
+		detail += "\nThey are not managed by this resource: plans and applies neither read, change nor remove " +
+			"them. Manage them with vx (or the API), or replace the machine without them."
+		resp.Diagnostics.AddWarning("Machine holds unmanaged devices", detail)
+	}
 	says, err := r.imageSays(ctx, m)
 	if err != nil {
 		resp.Diagnostics.AddError("Read machine failed", err.Error())

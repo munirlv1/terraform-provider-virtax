@@ -95,11 +95,17 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 			m.MaxMemory = most.GetMemory()
 		}
 		m.Kind = kindName(shape.GetKind())
+		var extraBlocks, extraNets []string
 		for _, dev := range shape.GetDevices() {
 			if block := dev.GetBlock(); block != nil {
 				if m.BootDiskID == "" || block.GetName() == "boot" {
 					m.BootDiskID = block.GetDisk()
+					continue
 				}
+				// A block device besides the boot disk: this provider has no
+				// resource for it, so its name travels back for readers to
+				// warn about instead of silently ignoring it.
+				extraBlocks = append(extraBlocks, block.GetName())
 			}
 		}
 		// Network, egress and address all come from the same device: the
@@ -107,16 +113,20 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 		// the network would pair a network with another device's IP.
 		for _, dev := range shape.GetDevices() {
 			if net := dev.GetNet(); net != nil {
-				m.NetworkID = net.GetNetwork()
-				egress, err := egressFromProto(net.GetEgress(), net.GetName())
-				if err != nil {
-					return nil, err
+				if m.NetworkID == "" && m.Egress == nil && m.NetAddress == "" {
+					m.NetworkID = net.GetNetwork()
+					egress, err := egressFromProto(net.GetEgress(), net.GetName())
+					if err != nil {
+						return nil, err
+					}
+					m.Egress = egress
+					m.NetAddress = net.GetAddress()
+					continue
 				}
-				m.Egress = egress
-				m.NetAddress = net.GetAddress()
-				break
+				extraNets = append(extraNets, net.GetName())
 			}
 		}
+		m.ExtraBlocks, m.ExtraNets = extraBlocks, extraNets
 	}
 	return m, nil
 }

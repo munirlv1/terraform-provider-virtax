@@ -111,6 +111,13 @@ type Machine struct {
 	NetworkID   string // network of the first net device, when attached
 	Egress      *Egress
 	Inside      *Inside
+	// ExtraBlocks names the block devices besides the boot disk's (by
+	// device name), ExtraNets the net devices besides the first one. The
+	// provider manages the boot disk and the first net device only; a
+	// machine carrying more devices than that holds state this provider
+	// will not touch, and readers surface it as a warning.
+	ExtraBlocks []string
+	ExtraNets   []string
 }
 
 // Inside is what a machine runs: its command and arguments, its environment
