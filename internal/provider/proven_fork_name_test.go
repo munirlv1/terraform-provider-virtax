@@ -80,12 +80,19 @@ func TestProvenCreateForkNamesAreDistinct(t *testing.T) {
 func TestProvenCheckOutputTailTakesTheLastLine(t *testing.T) {
 	res := client.ExecResult{ExitCode: 1, Stdout: []byte(
 		"PROVEN:RUN starting\nstep 1 ok\nCHECK-FAIL: marker says 'stale', want 'fresh'\n")}
-	tail := checkOutputTail(res)
+	tail := checkOutputTail(res, "", "")
 	if !strings.Contains(tail, "CHECK-FAIL") {
 		t.Errorf("checkOutputTail = %q, want the check's last line", tail)
 	}
 	if strings.Contains(tail, "PROVEN:RUN") {
 		t.Errorf("checkOutputTail = %q, want the last line only, not the first banner", tail)
+	}
+	// A credential in the check's output is redacted, not carried into the
+	// diagnostic.
+	leaked := client.ExecResult{ExitCode: 1, Stdout: []byte(
+		"CHECK-FAIL: env holds vk-llm-secret-123\n")}
+	if got := checkOutputTail(leaked, "vk-llm-secret-123", ""); strings.Contains(got, "vk-llm-secret-123") || !strings.Contains(got, "[redacted]") {
+		t.Errorf("checkOutputTail with a key in the output = %q, want it redacted", got)
 	}
 	// The 300-character cut still holds on a long verdict.
 	long := strings.Repeat("x", 500) + "\n"

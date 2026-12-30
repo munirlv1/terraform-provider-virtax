@@ -686,14 +686,23 @@ func writeMachineFile(ctx context.Context, c client.Client, machineID, path, con
 // none is there).
 func readMarker(ctx context.Context, c client.Client, machineID string) (string, error) {
 	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
-		"cat " + provenMarkerPath + " 2>/dev/null || true"}, nil, time.Minute)
+		// The sentinel separates "no file" from "unreadable": missing is
+		// fine, anything else (permissions, a directory in the way) fails
+		// the read loudly instead of reading as no marker — a failed read
+		// must never look like "no promotion stands here".
+		"if [ -e " + shQuote(provenMarkerPath) + " ]; then cat " + shQuote(provenMarkerPath) +
+			" || exit 91; else printf nomarker; fi"}, nil, time.Minute)
 	if err != nil {
 		return "", fmt.Errorf("read the promotion marker on %s: %w", machineID, err)
 	}
 	if !res.Ok() {
 		return "", fmt.Errorf("read the promotion marker on %s: exited %d: %s", machineID, res.ExitCode, res.Tail("stderr", 400))
 	}
-	return strings.TrimSpace(res.Tail("stdout", 64)), nil
+	out := strings.TrimSpace(res.Tail("stdout", 64))
+	if out == "nomarker" {
+		return "", nil
+	}
+	return out, nil
 }
 
 // readDoneStamp reads a marker-sibling file's content from production (""
@@ -702,32 +711,48 @@ func readMarker(ctx context.Context, c client.Client, machineID string) (string,
 // carry the proof_id of the change that completed. A file only counts once
 // its content matches the proof asked about — a bare existing file says
 // nothing, and content another proof left behind must never read as this
-// promotion's evidence.
+// promotion's evidence. Like readMarker, a read that fails is an error
+// that says so, never "".
 func readDoneStamp(ctx context.Context, c client.Client, machineID, path string) (string, error) {
 	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
-		"cat " + path + " 2>/dev/null || true"}, nil, time.Minute)
+		"if [ -e " + shQuote(path) + " ]; then cat " + shQuote(path) +
+			" || exit 91; else printf nostamp; fi"}, nil, time.Minute)
 	if err != nil {
 		return "", fmt.Errorf("read %s on %s: %w", path, machineID, err)
 	}
 	if !res.Ok() {
 		return "", fmt.Errorf("read %s on %s: exited %d: %s", path, machineID, res.ExitCode, res.Tail("stderr", 400))
 	}
-	return strings.TrimSpace(res.Tail("stdout", 64)), nil
+	out := strings.TrimSpace(res.Tail("stdout", 64))
+	if out == "nostamp" {
+		return "", nil
+	}
+	return out, nil
 }
+
+// tmpName is the sibling temp path writeMachineFileAtomic stages through.
+func tmpName(path string) string { return path + ".tmp" }
 
 // writeMachineFileAtomic writes one file through a sibling temp file and a
 // rename, so a run that dies mid-write never leaves a half-written file
 // under the real name — a cut-off promotion marker would be unreadable as
 // either this change's or another's without the prefix check that retries
 // it. The temp file sits in the same directory, so the rename is a same-
-// filesystem rename, the one the kernel does atomically.
+// filesystem rename, the one the kernel does atomically. The rename refuses
+// a symlink at the destination: a marker path turned into a symlink (by
+// whatever wrote it) must not redirect the provider's writes elsewhere on
+// the machine.
 func writeMachineFileAtomic(ctx context.Context, c client.Client, machineID, path, content string) error {
-	tmp := path + ".tmp"
-	if err := writeMachineFile(ctx, c, machineID, tmp, content); err != nil {
+	// The content stages through the sibling temp file first: the rename
+	// below only ever moves a fully written file.
+	if err := writeMachineFile(ctx, c, machineID, tmpName(path), content); err != nil {
 		return err
 	}
+	// The check rides with the rename: a real file passes; a symlink fails
+	// (-h tests the link itself) and the write is refused before the mv.
 	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
-		"mv -f " + shQuote(tmp) + " " + shQuote(path)}, nil, time.Minute)
+		"if [ -h " + shQuote(path) + " ]; then echo " + shQuote("refusing: "+path+" is a symlink") + " >&2; exit 92; fi; " +
+			"mv -f " + shQuote(tmpName(path)) + " " + shQuote(path)}, nil, time.Minute)
 	if err != nil {
 		return fmt.Errorf("move %s into place on %s: %w", path, machineID, err)
 	}
@@ -772,9 +797,12 @@ func tailString(s string, n int) string {
 	return s
 }
 
-// checkOutputTail is the check's own verdict, the last lines it printed.
-func checkOutputTail(res client.ExecResult) string {
-	return lastLine(res.Tail("stdout", 4000))
+// checkOutputTail is the check's own verdict, the last line it printed,
+// with the agent's credentials redacted: the check runs beside the script
+// the agent wrote, and output quoting an echoed credential must not carry
+// it through a diagnostic into plan output.
+func checkOutputTail(res client.ExecResult, llmKey, sshKey string) string {
+	return lastLine(redactKeys(res.Tail("stdout", 4000), llmKey, sshKey))
 }
 
 // lastLine returns the final non-empty line of s, cut to 300 characters:
@@ -999,7 +1027,7 @@ func (r *provenChangeResource) Create(ctx context.Context, req resource.CreateRe
 	if !proofRes.Ok() {
 		r.failCreate(ctx, resp, plan, nameBase, record, "Proof run failed",
 			fmt.Errorf("the change script or its check failed on the clean fork: %s%s",
-				checkOutputTail(proofRes), verifyNote(verify)))
+				checkOutputTail(proofRes, llmKey, sshKey), verifyNote(verify)))
 		return
 	}
 
@@ -1218,6 +1246,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 				recomputed, state.ProofID.ValueString()))
 		return
 	}
+	llmKey, sshKey := agentKeys()
 	approve := plan.Approve.ValueString()
 	if approve == "" {
 		// The approve was taken away again: the proof stays, the gate clears.
@@ -1240,6 +1269,28 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 				"again (apply the create) and approve the new proof_id.",
 				status, provenStatusProven))
 		return
+	}
+	// A promoted change whose marker vanished must not silently re-run: the
+	// marker is the record that the promotion stands, and its absence means
+	// someone (or something) removed it. The rollback point also predates
+	// any new capture this apply would make, so a fresh capture here would
+	// photograph the unexplained state and discard the real way out. A
+	// human decides first.
+	if state.Status.ValueString() == provenStatusPromoted && !state.RollbackPointID.IsNull() {
+		marker, merr := readMarker(ctx, r.client, state.MachineID.ValueString())
+		if merr != nil {
+			resp.Diagnostics.AddError("Read promotion marker failed", merr.Error())
+			return
+		}
+		if marker == "" {
+			resp.Diagnostics.AddError("Promotion marker is gone",
+				fmt.Sprintf("this change is promoted but production no longer holds its promotion marker: "+
+					"the record that the run happened and passed is gone, and the reason it is gone is "+
+					"unknown. The script is NOT run again and the rollback point %s is kept as it is — "+
+					"find out what removed the marker before applying anything here.",
+					state.RollbackPointID.ValueString()))
+			return
+		}
 	}
 	if approve != state.ProofID.ValueString() {
 		// The wrong proof: refuse and mark the resource disapproved, every
@@ -1527,7 +1578,8 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 	if !retestRes.Ok() {
 		failC("Re-test run failed",
-			fmt.Errorf("the change script or its check failed on the re-test fork: %s", checkOutputTail(retestRes)))
+			fmt.Errorf("the change script or its check failed on the re-test fork: %s",
+				checkOutputTail(retestRes, llmKey, sshKey)))
 		return
 	}
 
@@ -1598,7 +1650,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		writeState()
 		resp.Diagnostics.AddError("Change script or check on production failed",
 			fmt.Sprintf("the change script or its check failed in production: %s — the rollback point is "+
-				"in rollback_point_id; no rollback was performed.", checkOutputTail(runRes)))
+				"in rollback_point_id; no rollback was performed.", checkOutputTail(runRes, llmKey, sshKey)))
 		return
 	}
 	// The run passed: the completion stamp. Its content is the proof_id the

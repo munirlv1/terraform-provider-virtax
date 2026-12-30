@@ -124,10 +124,19 @@ func (fs *fakeFS) handle(e *fakeExec) fakeExecAnswer {
 			m[path] = string(e.Stdin)
 		}
 		return fakeExecAnswer{}
-	case strings.Contains(cmd, "mv -f ") && strings.HasPrefix(cmd, "sh -c mv -f "): // the provider's own atomic rename into place (the runner's mv lives inside its sh -c text and is interpreted by the runner case)
+	case strings.Contains(cmd, "mv -f ") && !strings.Contains(cmd, "printf '%s' "): // the provider's own atomic rename into place (the runner's mv lives inside its sh -c text, which carries the proof printf, and is interpreted by the runner case)
+		// The provider's rename carries a symlink refusal before the mv:
+		// this model holds no symlinks, so the check always passes and the
+		// rename takes effect.
 		src := singleQuotedPathAfter(cmd, "mv -f ")
-		dst := singleQuotedPathAfter(cmd[strings.Index(cmd, src)+len(src):], " ")
+		rest := cmd[strings.Index(cmd, "mv -f ")+len("mv -f "):]
+		dst := singleQuotedPathAfter(rest[len(src):], " ")
 		if src != "" && dst != "" {
+			// A real mv -f with a missing source fails and leaves the
+			// destination alone; the model must not clobber it with "".
+			if _, ok := m[src]; !ok {
+				return fakeExecAnswer{code: 1, stderr: []byte("mv: cannot stat " + shQuote(src) + ": no such file")}
+			}
 			m[dst] = m[src]
 			delete(m, src)
 		}
@@ -141,6 +150,19 @@ func (fs *fakeFS) handle(e *fakeExec) fakeExecAnswer {
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".done"])}
 	case strings.Contains(cmd, "cat "+provenMarkerPath+".ran"): // the run-proof read (same prefix trap)
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".ran"])}
+	case strings.Contains(cmd, "if [ -e "): // the sentinel marker/stamp read: missing answers nomarker/nostamp
+		// The first cat after the test carries the path, single-quoted.
+		path := singleQuotedPathAfter(cmd, "if [ -e ")
+		if path == "" {
+			return fakeExecAnswer{stderr: []byte("fakeFS: sentinel read without a path"), code: 2}
+		}
+		if content, ok := m[path]; ok {
+			return fakeExecAnswer{stdout: []byte(content)}
+		}
+		if strings.HasSuffix(path, ".done") || strings.HasSuffix(path, ".ran") {
+			return fakeExecAnswer{stdout: []byte("nostamp")}
+		}
+		return fakeExecAnswer{stdout: []byte("nomarker")}
 	case strings.Contains(cmd, "cat "+provenMarkerPath): // the marker read
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath])}
 	case strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]"): // the runner

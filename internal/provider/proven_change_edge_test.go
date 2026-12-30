@@ -585,3 +585,71 @@ func TestProvenDestroyFailedCleanupKeepsProductionFiles(t *testing.T) {
 
 // A successful destroy still removes the production files (the existing
 // order holds, now after a fully successful cleanup).
+
+// The rename behind a marker or stamp write refuses a symlink at the
+// destination with exit 92; the provider surfaces that refusal as a
+// retryable staging failure, keeps status proven and leaves the files as
+// they are — a marker path turned into a symlink must not redirect the
+// provider's writes elsewhere on the machine.
+func TestProvenSymlinkMarkerRefusalIsRetryableStagingFailure(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = func(e *fakeExec) fakeExecAnswer {
+		cmd := strings.Join(e.Command, " ")
+		// The provider's own rename (the runner's mv rides inside its
+		// sh -c text and is answered by h).
+		if e.Machine == machineID && strings.Contains(cmd, "mv -f ") && !strings.Contains(cmd, "printf '%s' ") {
+			return fakeExecAnswer{code: 92, stderr: []byte("refusing: is a symlink")}
+		}
+		return h(e)
+	}
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("create: %v", diags.diags)
+	}
+	_, udiags := runProvenUpdateApprove(t, c, got, got.ProofID.ValueString())
+	if !udiags.hasError() || !udiags.errorNames("Write promotion marker failed") {
+		t.Fatalf("update diags = %v, want a Write promotion marker failed error", udiags.diags)
+	}
+}
+
+// A promoted change whose promotion marker was wiped from production must
+// not re-run the script: an approved apply refuses with an explicit error
+// and keeps the rollback point, so a human decides what stands.
+func TestProvenApprovedApplyOnPromotedMarkerGoneRefuses(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+	rollback := out.RollbackPointID.ValueString()
+	fs.put(machineID, provenMarkerPath, "")
+	fs.put(machineID, provenMarkerPath+".done", "")
+
+	// The refusal must come before anything is staged: no script, no
+	// marker write, no runner on production — the marker read is the
+	// first exec of the apply.
+	n := len(f.execRecord())
+	got, udiags := runProvenUpdateApprove(t, c, out, out.ProofID.ValueString())
+	if !udiags.hasError() || !udiags.errorNames("Promotion marker is gone") {
+		t.Fatalf("update diags = %v, want a Promotion marker is gone error", udiags.diags)
+	}
+	// The state keeps the rollback point: it is still the live way out.
+	if got.RollbackPointID.ValueString() != rollback {
+		t.Errorf("rollback_point_id = %q, want %q kept", got.RollbackPointID.ValueString(), rollback)
+	}
+	for _, e := range f.execRecord()[n:] {
+		cmd := strings.Join(e.Command, " ")
+		if e.Machine == machineID && strings.Contains(cmd, "if [ ! -f ") {
+			t.Errorf("the runner ran on production despite the marker being gone: %q", firstN(cmd, 80))
+		}
+	}
+}
+
+func firstN(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
