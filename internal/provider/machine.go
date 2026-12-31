@@ -561,7 +561,7 @@ func machinePlansReplacement(cfg, plan, state machineModel) bool {
 	}
 	// network_id: requiresReplaceUnlessEmptyString.
 	if !plan.NetworkID.Equal(state.NetworkID) &&
-		(state.NetworkID.IsNull() || !explicitlyEmptyString(cfg.NetworkID)) &&
+		(!state.NetworkID.IsNull() || !explicitlyEmptyString(cfg.NetworkID)) &&
 		(!explicitlyEmptyString(state.NetworkID) || !cfg.NetworkID.IsNull() || !plan.NetworkID.IsNull()) {
 		return true
 	}

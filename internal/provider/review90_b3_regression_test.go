@@ -492,6 +492,14 @@ func TestMachinePlansReplacementTriggers(t *testing.T) {
 	replaces("max ceiling change", func(p, s *machineModel) { p.MaxCPUs = types.Int64Value(8) })
 	replaces("kind change", func(p, s *machineModel) { p.Kind = types.StringValue("efi") })
 	replaces("network_id change", func(p, s *machineModel) { p.NetworkID = types.StringValue("net_1") })
+	replaces("network_id cleared to empty with a network in state", func(p, s *machineModel) {
+		s.NetworkID = types.StringValue("net_1")
+		p.NetworkID = types.StringValue("")
+	})
+	stays("network_id empty in config with no network in state", func(p, s *machineModel) {
+		s.NetworkID = types.StringNull()
+		p.NetworkID = types.StringValue("")
+	})
 	replaces("command change", func(p, s *machineModel) {
 		p.Command = types.ListValueMust(types.StringType, []attr.Value{types.StringValue("/bin/sh")})
 	})
