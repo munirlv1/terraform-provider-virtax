@@ -13,13 +13,13 @@ marked together, ready to fork new machines from. A
 where the captured machine left off, memory included. This guide describes
 the behaviour you need to plan around. Its original verification against the
 provider and virtax 0.1.23 in December 2026 was author-reported; no logs or
-other artifacts are retained. The current tree was author-reported green
+other artifacts are retained. The 0.4.4 tree was author-reported green
 on the full live acceptance suite against virtax 0.1.29 on 2026-12-31
 (all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active) — the build the
 provider names as verified; 0.1.26 is only the warning threshold, not a
 verified build — including the fork-import adoption
-described below. The suite has not been re-run after the 0.4.5 code
-changes.
+described below. The suite has not been re-run after the 0.4.5 and
+0.4.6 code changes; those are covered by unit tests only.
 
 ## Capture happens once, at create
 

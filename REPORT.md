@@ -6,8 +6,8 @@ A short account of how the provider was built and verified.
 
 The provider was written for the virtax holiday hackathon (December 2026) and
 then hardened in repeated rounds: independent reviews of the code and docs,
-fixes for the findings, live acceptance coverage for the behaviour fixes that
-needed it, and a re-run of the whole suite before each release. Those rounds
+fixes for the findings, and live acceptance coverage for the behaviour fixes
+that needed it. Those rounds
 took the provider from a working prototype to the current 10 resources and 6
 data sources, mostly closing plan-time and apply-time edge cases around
 unknown values, imports, and drift.
@@ -56,7 +56,8 @@ deterministic test agent — no LLM, key, or network.
   `scenario` blocks in total, run green against the same cluster the same
   day, after the replacement-plan fix shipped in 0.4.4; author-reported —
   one person ran the suite and wrote the result down, no logs retained —
-  and the suite has NOT been re-run after the 0.4.5 code changes, which
+  and the suite has NOT been re-run after the 0.4.5 and 0.4.6 code
+  changes, which
   are covered by unit tests only); the final inventory check compares every collection
   against the baseline taken before the run, so a leftover of any name
   fails it, not only `acc-`-prefixed ones — it does not require every

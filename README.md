@@ -6,7 +6,7 @@
 > verified against virtax **0.1.29** (clusters older than 0.1.26 warn at
 > configure time; 0.1.26–0.1.28 configure silently but are not what the
 > live runs verified — the live claims are author-reported, and the suite
-> has not been re-run after the 0.4.5 code changes). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> has not been re-run after the 0.4.5 and 0.4.6 code changes). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
 
@@ -366,7 +366,7 @@ The hackathon included verification work, with the following scope and limits:
   EFI/fork validation and script corrections; no logs or other artifacts
   are retained. It passed unchanged against virtax 0.1.24 the same day
   (all 26 scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 12
-  unchanged). The current tree was author-reported green on the full
+  unchanged). The 0.4.4 tree was author-reported green on the full
   live acceptance suite against virtax 0.1.25 on 2026-12-28 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 13
   active), and again against virtax 0.1.26 on 2026-12-29 (all 26
@@ -375,15 +375,16 @@ The hackathon included verification work, with the following scope and limits:
   afterwards and run green against the same cluster on 2026-12-30 (the
   suite's 25th scenario of 27), and against virtax 0.1.29 on 2026-12-31
   (all 27 scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 16
-  active) after a replacement-plan fix (below); no
+  active, on the 0.4.4 tree) after a replacement-plan fix (below); no
   logs or
   other artifacts are retained. **Every live-run claim in this README and
   the CHANGELOG is author-reported: one person ran the suite, read the
   output and wrote the result down — no logs, recordings or other
   artifacts are retained, and nothing here was verified by a second
   party or a machine.** The live suite has NOT been re-run after the
-  0.4.5 code changes (the agent-wrapper rework, the replacement-plan
-  carve-out reversal, and the version-comparison fix): the last full run
+  0.4.5 and 0.4.6 code changes (the agent-wrapper rework, the
+  replacement-plan carve-out reversal, the version-comparison fix, and
+  the replacement-plan unknown-element placeholders): the last full run
   covered the 0.4.4 tree on virtax 0.1.29, and the changes since are
   covered by unit tests only. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
