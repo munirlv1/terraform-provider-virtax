@@ -29,6 +29,31 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   values.
 - The cluster version warning compares versions numerically and names
   the live-verified 0.1.29 build.
+- **A fork create that fails before its environment RPC confirms records
+  no environment.** `environmentConfirmed` counted the clearing decision
+  as confirmed before `SetMachineEnvironment` succeeded; a failed create
+  wrote the point's inherited environment into state as if the fork's
+  `env = {}` had been applied, hiding the clear that never happened. The
+  fork's environment stays unrecorded until the RPC confirms it.
+- **A proven Update whose capture fails after making the point writes
+  its leftovers and rollback to state before returning.** The
+  fresh-capture error path returned without writing `Leftover*`, so the
+  next plan re-ran the capture from scratch; the failure path now writes
+  the record's leftover points and rollback decision first.
+- **`from = []` says one thing on every wire path.** AllocatePort omitted
+  the From wrapper for an empty list while AllowPort always sent it, and
+  AllowPort's comment claimed an empty wrapper means nobody may reach the
+  port — verified false against the cluster (Allow replaces the list
+  outright; an omitted and an explicit empty wrapper both read as
+  everyone; the console's own editor says "Leave empty to let everyone
+  in"). Both paths now always send the wrapper, the schema and docs say
+  empty or omitted means everyone, and Update's AllowPort no longer fires
+  for a null plan `from` (an omitted attribute, whose empty list would
+  have silently opened the port).
+- Every example, the docs index, and the README pin the provider to
+  `>= 0.4.6, < 0.5.0`, and acceptance.sh refuses to run when
+  TF_CLI_CONFIG_FILE's dev_overrides does not point at this tree's built
+  binary, so a run can no longer go green against a different build.
 
 ## [0.4.5] - 2026-12-31
 

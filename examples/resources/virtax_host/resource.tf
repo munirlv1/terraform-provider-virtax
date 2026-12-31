@@ -3,7 +3,7 @@ terraform {
   required_providers {
     virtax = {
       source  = "munirlv1/virtax"
-      version = ">= 0.4.0"
+      version = ">= 0.4.6, < 0.5.0"
     }
   }
 }

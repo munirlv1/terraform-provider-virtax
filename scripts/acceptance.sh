@@ -27,6 +27,39 @@ fi
 : "${VIRTAX_API:?set VIRTAX_API to the cluster endpoint}"
 : "${VIRTAX_API_KEY:?set VIRTAX_API_KEY to an operator/app API key}"
 : "${TF_CLI_CONFIG_FILE:?set TF_CLI_CONFIG_FILE to a dev_overrides config}"
+
+# The dev_overrides config must point at THIS tree's built provider binary.
+# Anything else silently runs the scenarios against a different build — or
+# against a released provider, where none of the guarded behaviours hold —
+# and every green check in the log belongs to code this tree did not ship.
+# Both directions are asserted: an unreadable config fails, and a config
+# whose override names another directory fails.
+accept_tfrc=$TF_CLI_CONFIG_FILE
+if [ ! -r "$accept_tfrc" ]; then
+  echo "TF_CLI_CONFIG_FILE $accept_tfrc is not readable; dev_overrides would be ignored" >&2
+  exit 1
+fi
+repo_dir=$(cd "$ROOT" && pwd)
+provider_dir=$(sed -n 's/.*dev_overrides.*"munirlv1\/virtax"[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$accept_tfrc")
+if [ -z "$provider_dir" ]; then
+  echo "TF_CLI_CONFIG_FILE $accept_tfrc names no munirlv1/virtax dev_overrides directory" >&2
+  exit 1
+fi
+provider_dir=$(printf '%s' "$provider_dir" | sed -e "s|^~|$HOME|" -e "s|^\\\$ROOT|$repo_dir|")
+if [ ! -d "$provider_dir" ]; then
+  echo "TF_CLI_CONFIG_FILE's dev_overrides directory $provider_dir does not exist" >&2
+  exit 1
+fi
+resolved_provider_dir=$(cd "$provider_dir" && pwd)
+if [ "$resolved_provider_dir" != "$repo_dir" ]; then
+  echo "TF_CLI_CONFIG_FILE's dev_overrides points at $resolved_provider_dir, not this tree ($repo_dir)" >&2
+  exit 1
+fi
+if [ ! -x "$repo_dir/terraform-provider-virtax" ]; then
+  echo "this tree has no built terraform-provider-virtax; run go build -o terraform-provider-virtax . first" >&2
+  exit 1
+fi
+
 for tool in jq openssl python3 ssh-keygen; do
   command -v "$tool" >/dev/null 2>&1 || { echo "acceptance.sh needs $tool" >&2; exit 1; }
 done
