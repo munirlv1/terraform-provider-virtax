@@ -623,10 +623,20 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan, cfg sshKeyModel, d
 				"authorize the key for any user, so no key was sent.")
 		return
 	}
-	// The config resolves the users the configuration named; an omitted
-	// users stays whatever the plan holds (null, or the unknown the cluster's
-	// any-user planning produced) and converts to empty below.
-	users := listStrings(ctx, cfg.Users, diags)
+	// The plan resolves the users on an update: users is optional+computed
+	// with UseStateForUnknown, so the plan carries the pinned state list
+	// where the configuration omits it. Reading the configuration instead
+	// sent an empty list — the cluster's "any user" — for a key the
+	// configuration had pinned to named users, a grant the removal never
+	// asked for (only replacement may change users). On a create an omitted
+	// users is the documented any-user ask, and on an update of a key whose
+	// state holds no users the plan stays unknown: both fall back to the
+	// configuration, whose omission converts to empty.
+	usersValue := cfg.Users
+	if allowAdopt && !plan.Users.IsUnknown() {
+		usersValue = plan.Users
+	}
+	users := listStrings(ctx, usersValue, diags)
 	if diags.HasError() {
 		// Never send an authorize with a users list that failed to convert:
 		// an empty users list means "any user" to the cluster.
