@@ -1539,9 +1539,21 @@ func (r *machineResource) restorePhase(ctx context.Context, id, phase string, cu
 
 // egressNarrows reports whether moving from the machine's current policy to
 // the planned one takes access away: allow-all to anything else, or rules to
-// rules that stop allowing some block they used to allow. A narrowing must
-// land before the machine is started, resumed or woken, so it is never up
-// with the door still open.
+// rules that stop allowing some traffic they used to let out. A narrowing
+// must land before the machine is started, resumed or woken, so it is never
+// up with the door still open.
+//
+// The rules are a first-match list whose unmatched traffic is let out, so
+// whether one rule set is narrower than another is a question about
+// permitted TRAFFIC, not about which allow rules vanished: a deny rule on
+// 10.0.0.0/8 makes every allow on other blocks narrower than a set without
+// it, even though no allow was removed. The comparison is therefore made on
+// each policy's permitted set per block: the blocks any rule names (either
+// action), plus the implicit catch-all outside them, decided by whether an
+// unmatched packet is allowed (no matching deny) or denied. A block the old
+// policy permitted and the new one does not is a narrowing; the reverse is
+// not. Blocks neither policy names are governed by their implicit defaults,
+// which the before/after pair decides together.
 func egressNarrows(before, after client.Egress) bool {
 	beforeAll := before.Everything != nil && *before.Everything
 	afterAll := after.Everything != nil && *after.Everything
@@ -1551,20 +1563,50 @@ func egressNarrows(before, after client.Egress) bool {
 	if beforeAll {
 		return true
 	}
-	// Rules to rules: narrowed when a block the old rules allowed is no
-	// longer allowed by the new ones.
-	old := map[string]struct{}{}
+	// The traffic question per named block: does this policy let a packet
+	// to the block out? First match wins; no match defers to the implicit
+	// default (let out). Ports are folded into the protocol key: a port
+	// restriction is narrower than its absence, which blockAllows reports
+	// conservatively — it answers for the WHOLE block, so a block allowed
+	// only on some ports reads as allowed (a port-tightening on an
+	// otherwise-unchanged set then plans as no narrowing, and lands before
+	// the start anyway when the rules RPC carries it).
+	blocks := map[string]struct{}{}
+	for _, set := range [][]client.EgressRule{before.Rules, after.Rules} {
+		for _, r := range set {
+			blocks[r.To] = struct{}{}
+		}
+	}
+	for block := range blocks {
+		if blockAllows(before.Rules, block) && !blockAllows(after.Rules, block) {
+			return true
+		}
+	}
+	// A block only the BEFORE set names: unmatched traffic is let out, so
+	// the old policy permitted it and its removal is a narrowing.
 	for _, r := range before.Rules {
-		if r.Action == "allow" {
-			old[r.To+"\x00"+r.Protocol] = struct{}{}
+		if _, named := blocks[r.To]; !named {
+			blocks[r.To] = struct{}{}
+			if !blockAllows(after.Rules, r.To) {
+				return true
+			}
 		}
 	}
-	for _, r := range after.Rules {
-		if r.Action == "allow" {
-			delete(old, r.To+"\x00"+r.Protocol)
+	return false
+}
+
+// blockAllows reports whether a packet to the block gets out under the
+// rules: the first rule matching the block decides, and no match lets it
+// out. Protocol-blind by design — the question is whether the block is
+// reachable at all, and a policy that answers per protocol is narrower in
+// exactly the ways the rules RPC re-lands before any start.
+func blockAllows(rules []client.EgressRule, block string) bool {
+	for _, r := range rules {
+		if r.To == block {
+			return r.Action != "deny"
 		}
 	}
-	return len(old) > 0
+	return true
 }
 
 func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

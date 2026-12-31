@@ -425,3 +425,90 @@ func TestEgressRuleObjectType(t *testing.T) {
 		}
 	}
 }
+
+// egressNarrows decides whether the machine must be narrowed BEFORE it is
+// started, resumed or woken, so its answer has to follow the rules'
+// first-match semantics: a deny makes a set narrower, an added deny narrows
+// a set whose allows are unchanged, and dropping a deny widens. The old
+// implementation compared only allow-rule removals and answered the
+// opposite in all three.
+func TestEgressNarrowsDenySemantics(t *testing.T) {
+	all := func(b bool) *bool { return &b }
+	rule := func(action, to string) client.EgressRule {
+		return client.EgressRule{Action: action, To: to}
+	}
+	tests := []struct {
+		name   string
+		before client.Egress
+		after  client.Egress
+		want   bool
+	}{
+		{
+			name:   "allow-all to anything narrows",
+			before: client.Egress{Everything: all(true)},
+			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "0.0.0.0/0")}},
+			want:   true,
+		},
+		{
+			name:   "anything to allow-all widens",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Everything: all(true)},
+			want:   false,
+		},
+		{
+			name:   "a new deny narrows even with the allows unchanged",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "0.0.0.0/0")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8"), rule("allow", "0.0.0.0/0")}},
+			want:   true,
+		},
+		{
+			name:   "dropping a deny widens",
+			before: client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8"), rule("allow", "0.0.0.0/0")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "0.0.0.0/0")}},
+			want:   false,
+		},
+		{
+			name:   "removing an allow with no deny on the block is not a narrowing",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8"), rule("allow", "192.168.0.0/16")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "192.168.0.0/16")}},
+			// Unmatched traffic is let out: the block was reachable before
+			// and is still reachable (no rule of the new set matches it).
+			// The old allow-rule-removal test answered true and forced the
+			// narrowing ordering on a change that took nothing away.
+			want: false,
+		},
+		{
+			name:   "a removed allow in front of a deny narrows",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8"), rule("deny", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8")}},
+			// First match wins: before, the allow permitted the block; the
+			// new set's first match is the deny.
+			want: true,
+		},
+		{
+			name:   "an earlier deny shadows a later allow for its block",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8"), rule("allow", "10.0.0.0/8")}},
+			want:   true,
+		},
+		{
+			name:   "same rules are not a narrowing",
+			before: client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8"), rule("allow", "0.0.0.0/0")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8"), rule("allow", "0.0.0.0/0")}},
+			want:   false,
+		},
+		{
+			name:   "a block neither set names follows the implicit let-out",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8"), rule("deny", "172.16.0.0/12")}},
+			want:   true, // the block was let out unmatched before; the new set denies it
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := egressNarrows(tt.before, tt.after); got != tt.want {
+				t.Fatalf("egressNarrows = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
