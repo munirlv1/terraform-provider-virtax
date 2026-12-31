@@ -761,10 +761,19 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 			// machine still standing — every one of these values is known
 			// on the apply's own plan, where Create re-runs the same check
 			// (and refuses a value still unknown there, before any RPC).
+			// The carve-out is whole-attribute: an unknown element inside a
+			// known environment collection is refused below by
+			// machineEnvironmentFromPlan, whose element loops run here.
 			// The checks that read KNOWN values keep failing the plan
 			// early: non-OCI shapes, ceilings, fork inheritance.
 			env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
 			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, replacementPlanUnknowns...)
+			// The inside lists are converted element by element at create, so
+			// an unknown ELEMENT inside a known list is refused here too —
+			// the same half-resolved shape the environment collections
+			// refuse through their own loops.
+			resolvedStringList(ctx, plan.Command, path.Root("command"), &resp.Diagnostics)
+			resolvedStringList(ctx, plan.Args, path.Root("args"), &resp.Diagnostics)
 			validateNonOCICreate(plan, env, &resp.Diagnostics)
 			validateMachineCeilings(plan, &resp.Diagnostics)
 			if !resp.Diagnostics.HasError() && !emptyString(plan.PointID) {
@@ -1139,7 +1148,12 @@ func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnosti
 // Terraform resolves before the apply's create RPC, where Create re-runs the
 // check without any carve-out. The replacement path only fails the plan
 // early on the checks that read known values (non-OCI shapes, ceilings,
-// fork inheritance).
+// fork inheritance). The carve-out is per attribute, not per element: an
+// unknown ELEMENT inside a known env/env_secret/env_from/secret_files
+// collection is still refused here (the element-level loops in
+// machineEnvironmentFromPlan run on this path), because a half-known
+// collection is not the shape Terraform resolves — it resolves whole
+// attributes over resources made in the same apply.
 var replacementPlanUnknowns = []string{
 	"disk_id", "kind", "cpus", "memory_bytes", "max_cpus", "max_memory_bytes",
 	"command", "args", "env", "env_secret", "env_from", "secret_files",

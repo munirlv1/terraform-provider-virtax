@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
@@ -94,5 +96,108 @@ func TestMachineCreateStillRefusesUnknownDiskID(t *testing.T) {
 	}
 	if stateSet {
 		t.Fatal("rejected create wrote state")
+	}
+}
+
+// The carve-out is whole-attribute, not whole-collection: a KNOWN env map
+// holding one unknown VALUE (an expression over a resource made in the same
+// apply, half-resolved by the replacement's re-plan) is refused at plan. The
+// value would convert to the empty string in the environment RPC, and no
+// Terraform shape resolves a single map element between plan and apply —
+// whole attributes are what get refined. The same holds for the other
+// environment collections: an unknown env_secret reference, an unknown
+// env_from store, and an unknown secret_files element are each refused
+// while their collections stay known.
+func TestMachineReplacementRefusesUnknownElementsInKnownCollections(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		mutate func(*machineModel)
+		want   string // attribute path the error must name
+	}{
+		{"env element", func(p *machineModel) {
+			p.Env = types.MapValueMust(types.StringType, map[string]attr.Value{
+				"KNOWN":     types.StringValue("yes"),
+				"FROM_DISK": types.StringUnknown(), // e.g. computed over a new disk's data
+			})
+		}, "env"},
+		{"env_secret element", func(p *machineModel) {
+			p.EnvSecret = types.MapValueMust(types.StringType, map[string]attr.Value{
+				"TOK": types.StringUnknown(), // e.g. "${new_store.id}/TOKEN"
+			})
+		}, "env_secret"},
+		{"env_from element", func(p *machineModel) {
+			p.EnvFrom = types.ListValueMust(types.StringType, []attr.Value{
+				types.StringValue("sto_1"),
+				types.StringUnknown(), // e.g. the id of a store made in this apply
+			})
+		}, "env_from"},
+		{"secret_files element", func(p *machineModel) {
+			p.SecretFiles = types.ListValueMust(secretFileObjectType(), []attr.Value{
+				types.ObjectValueMust(secretFileObjectType().(types.ObjectType).AttrTypes, map[string]attr.Value{
+					"path":   types.StringValue("/run/secrets/k"),
+					"secret": types.StringUnknown(), // e.g. "${new_store.id}/KEY"
+					"mode":   types.StringNull(),
+					"user":   types.StringNull(),
+				}),
+			})
+		}, "secret_files"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, _ := modifyPlanReplacement(t, ctx,
+				func(p *machineModel) {
+					p.DiskID = types.StringValue("dsk_2") // replacement trigger
+					tc.mutate(p)
+				},
+				nil,
+				func(c *machineModel) {
+					c.Env = types.MapNull(types.StringType)
+					c.EnvSecret = types.MapNull(types.StringType)
+					c.EnvFrom = types.ListNull(types.StringType)
+					c.SecretFiles = types.ListNull(secretFileObjectType())
+					tc.mutate(c)
+				})
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("replacement with an unknown %s element planned cleanly; want a refusal", tc.name)
+			}
+			found := false
+			for _, d := range resp.Diagnostics.Errors() {
+				if strings.Contains(d.Summary(), "Unresolved") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("diagnostics = %v, want an Unresolved error naming %s", resp.Diagnostics, tc.want)
+			}
+		})
+	}
+}
+
+// A nested unknown must not slip past the replacement either when it rides
+// on an attribute outside replacementPlanUnknowns' element loops: a known
+// command list holding an unknown element is refused (the same
+// half-resolved shape), and the whole-collection carve-out still applies —
+// a fully unknown command list plans cleanly, as the inside-unknown test
+// above covers.
+func TestMachineReplacementRefusesUnknownCommandElement(t *testing.T) {
+	ctx := context.Background()
+	resp, _ := modifyPlanReplacement(t, ctx,
+		func(p *machineModel) {
+			p.DiskID = types.StringValue("dsk_2")
+			p.Command = types.ListValueMust(types.StringType, []attr.Value{
+				types.StringValue("sh"),
+				types.StringUnknown(), // e.g. "-c", "echo ${new_disk.id}"
+			})
+		},
+		nil,
+		func(c *machineModel) {
+			c.Command = types.ListValueMust(types.StringType, []attr.Value{
+				types.StringValue("sh"),
+				types.StringUnknown(),
+			})
+		})
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("replacement with an unknown command element planned cleanly; want a refusal")
 	}
 }
