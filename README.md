@@ -57,8 +57,9 @@ carries the exact proven script to production.
 2. **Re-run and check.** The exact script is re-run on a second, clean fork
    of the same point, and the `check` runs after it. Only a green check ends
    the apply with `status = "proven"` — the script and its `proof_id` (the
-   first 12 hex characters of the script's SHA-256) land in state, and
-   production has not been mutated by the provider.
+   first 12 hex characters of the SHA-256 over the script, the target
+   machine and the check) land in state, and production has not been
+   mutated by the provider.
 3. **Promote, with a human in the loop.** A second apply with
    `approve = <proof_id>` captures a fresh rollback point of production,
    re-tests the same script on a third fork, then runs script and check on
