@@ -5,6 +5,18 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] - 2026-12-31
+
+### Fixed
+
+- The proven-change agent example wrapper no longer writes the credential
+  stdin to a file in the agent working directory; keys are extracted in
+  shell memory and mapped for the agent command.
+- Nested unknown values in machine env/secret collections are handled
+  consistently in replacement plans.
+- README, REPORT, and cluster verification claims match the current CI
+  and the live-verified virtax 0.1.29 / rules 16 cluster.
+
 ## [0.4.4] - 2026-12-31
 
 ### Fixed
