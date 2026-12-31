@@ -101,7 +101,7 @@ func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:    true,
 				ElementType: types.StringType,
 				Validators:  []validator.List{nonNullStringElements{}, eachString{cidrOrIP{}}},
-				Description: "Address blocks allowed to reach the port; empty means everyone, as does omitting from.",
+				Description: "Address blocks allowed to reach the port; empty means everyone, as does omitting from. The unset shape is the empty list: a configuration that omits from over a narrowed state clears the list back to everyone on the next apply.",
 			},
 		}),
 	}
@@ -274,16 +274,23 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 	// reaches it. A widening goes through the same order — it cannot open the
 	// old target, the re-point has not happened yet.
 	//
-	// The trigger compares the PLAN with prior state, but only a decision
-	// the plan carries may fire AllowPort. `from` is Optional without
-	// UseStateForUnknown, so a configuration that omits from plans a NULL
-	// list while the state holds the old one — an omission, not a decided
-	// clear (an explicit from = [] in the configuration plans an empty
-	// list). Firing on the null would send the plan's empty list, which the
-	// cluster reads as "everyone may reach this port": an omitted attribute
-	// would silently open the port. An explicitly empty or changed plan
-	// list still fires.
-	if !plan.From.Equal(state.From) && !plan.From.IsNull() {
+	// The trigger compares the PLAN with prior state. `from` is Optional
+	// without Computed and without UseStateForUnknown, so a configuration
+	// that omits from plans a NULL list while the state holds the old one —
+	// and that null IS the decision: the attribute's unset shape is the
+	// empty list, and on the cluster (verified against build d1c2a2fb,
+	// rules 16) an omitted wrapper, an explicit empty wrapper and an empty
+	// list all read as "everyone may reach this port". AllowPort always
+	// sends the wrapper, so the clear travels as the empty list, exactly
+	// what the read-back of an allowed port reports (a read of from=[]
+	// lands as null in state too). Skipping the null here instead —
+	// treating an omitted configuration as "no decision" — left a port
+	// whose state held a narrowed list with a permanent plan diff: the
+	// configuration omitted the attribute, the state held [cidr], the
+	// trigger stayed quiet, and the diff only went away by naming the list
+	// again. A null over an already-empty state compares equal and fires
+	// nothing; an explicitly empty or changed plan list fires as before.
+	if !plan.From.Equal(state.From) {
 		next, allowErr := r.client.AllowPort(ctx, id, from)
 		if next != nil {
 			p = next
