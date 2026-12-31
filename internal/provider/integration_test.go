@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 
@@ -294,6 +295,67 @@ func TestIntegrationNetworkLifecycle(t *testing.T) {
 		if got := attrString(t, imported, "id"); got != id {
 			t.Fatalf("import network by %q: id = %q, want %q", target, got, id)
 		}
+	}
+}
+
+// A create whose configuration omitted the range must not write an unknown
+// into state. The cluster answers no range (0.1.29 picks addresses net by
+// net, so its create reply names none — the reply ran through the prior
+// copy before, and the create plan's range is the Computed attribute's
+// unknown: copying it failed the apply with "provider still indicated an
+// unknown value"). State reads null instead, which UseStateForUnknown then
+// holds until a read-back fills it.
+func TestIntegrationNetworkCreateUnknownRangeStaysNull(t *testing.T) {
+	f, c := newFakeCluster(t)
+	r := NewNetworkResource()
+	configure(t, r, c)
+	sch := schemaOf(t, r)
+
+	st := runCreate(t, r, sch, map[string]any{"name": "picked"})
+	id := attrString(t, st, "id")
+	if f.network(id) == nil {
+		t.Fatalf("create network: the cluster does not hold %s", id)
+	}
+	var rangeVal types.String
+	rawAttr(t, st, "range", &rangeVal)
+	if rangeVal.IsUnknown() {
+		t.Fatalf("create with a cluster-picked range wrote unknown to state: %v", rangeVal)
+	}
+	if !rangeVal.IsNull() {
+		t.Fatalf("create with a cluster-picked range wrote %q to state, want null", rangeVal.ValueString())
+	}
+
+	// A later read of a network the cluster now reports a range for fills
+	// state; the null in the meantime must not have become a diff source.
+	f.mu.Lock()
+	picked := "10.70.0.0/24"
+	f.networks[id].Range = &picked
+	f.mu.Unlock()
+	st = runRead(t, r, sch, st)
+	if v := attrString(t, st, "range"); v != picked {
+		t.Fatalf("read network: range = %q, want %q", v, picked)
+	}
+}
+
+// The prior-range copy keeps working for a network the state names a range
+// for and a fresh reply that omits it: update must carry the known prior,
+// not null it.
+func TestIntegrationNetworkUpdateCarriesKnownPriorRange(t *testing.T) {
+	f, c := newFakeCluster(t)
+	r := NewNetworkResource()
+	configure(t, r, c)
+	sch := schemaOf(t, r)
+
+	st := runCreate(t, r, sch, map[string]any{"name": "web", "range": "10.32.0.0/24"})
+	id := attrString(t, st, "id")
+	// The cluster forgets the range (a 0.1.29-shaped reply) but state holds it.
+	f.mu.Lock()
+	f.networks[id].Range = nil
+	f.mu.Unlock()
+
+	st = runUpdate(t, r, sch, st, map[string]any{"id": id, "name": "web2", "range": "10.32.0.0/24"})
+	if v := attrString(t, st, "range"); v != "10.32.0.0/24" {
+		t.Fatalf("update network: range = %q, want the known prior 10.32.0.0/24", v)
 	}
 }
 

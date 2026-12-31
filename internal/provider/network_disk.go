@@ -74,7 +74,16 @@ func networkState(ctx context.Context, n *client.Network, prior *networkModel) n
 	}
 	if n.Range != "" {
 		m.Range = types.StringValue(n.Range)
-	} else if prior != nil {
+	} else if prior != nil && !prior.Range.IsNull() && !prior.Range.IsUnknown() {
+		// Carry only a KNOWN prior range (an update or read-back of a
+		// network the state already holds one for). Create arrives here too
+		// when the configuration omitted the range and the cluster answers
+		// none — 0.1.29 picks addresses net by net, so its create reply no
+		// longer names a range — and the create plan's range is the
+		// Computed attribute's unknown: copying that wrote an unknown into
+		// state and failed the apply ("provider still indicated an unknown
+		// value"). When neither the cluster nor a known prior names a
+		// range, state says null.
 		m.Range = prior.Range
 	} else {
 		m.Range = types.StringNull()

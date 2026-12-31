@@ -3,7 +3,7 @@
 > **Unofficial community provider.** Not affiliated with, endorsed by, or
 > produced by virtax's developers; "virtax" is used to describe what the
 > provider manages. It tracks the cluster's public control API and is
-> verified against virtax **0.1.26** (older clusters warn at configure
+> verified against virtax **0.1.29** (older clusters warn at configure
 > time). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
@@ -128,11 +128,11 @@ stdin, and nothing else changes. The full reference is
   verify output whose exact bytes carry one is rejected before anything is
   proven.
 
-Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
-acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`) plus a
+Verified against virtax **0.1.29 (rules 16)** on 2026-12-31: the live
+acceptance suite ran green end to end (27 scenarios, `ACCEPTANCE-OK`) plus a
 full deterministic `virtax_proven_change` live cycle — prove, promote,
-no-op re-assert, labels change in place, destroy with a clean inventory —
-run on the same cluster on 2026-12-30 (that scenario now lives in
+no-op re-assert, replace with a re-prove, promote again, destroy with a clean
+inventory — run on the same cluster the same day (that scenario lives in
 `scripts/acceptance.sh`, as the suite's 25th of 27). The
 provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
@@ -182,7 +182,7 @@ objects by `id` or by `name`.
 
 Prerequisite: a running virtax cluster you can reach, with an API key
 (`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
-The provider is verified against virtax **0.1.26**; older clusters warn at
+The provider is verified against virtax **0.1.29**; older clusters warn at
 configure time.
 
 ```hcl
@@ -364,7 +364,9 @@ The hackathon included verification work, with the following scope and limits:
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
   active), with the `virtax_proven_change` live cycle added to the suite
   afterwards and run green against the same cluster on 2026-12-30 (the
-  suite's 25th scenario of 27); no
+  suite's 25th scenario of 27), and against virtax 0.1.29 on 2026-12-31
+  (all 27 scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 16
+  active) after a replacement-plan fix (below); no
   logs or
   other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9

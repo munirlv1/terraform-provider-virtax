@@ -52,9 +52,10 @@ deterministic test agent — no LLM, key, or network.
 - `go build ./...`, `go vet ./...`, `gofmt -l`, `go test ./...` — clean.
 - `terraform fmt -check` and `terraform validate` over the examples — clean.
 - `scripts/acceptance.sh` — all scenarios pass against a live virtax
-  cluster (latest full run: virtax 0.1.26, rules 14, 2026-12-29, 26 named
+  cluster (latest full run: virtax 0.1.29, rules 16, 2026-12-31, 26 named
   scenarios plus the proven-change cycle — 27 `scenario` blocks in total,
-  run green against the same cluster on 2026-12-30; author-reported, no
+  run green against the same cluster the same day, after the
+  replacement-plan fix in the Unreleased changelog; author-reported, no
   logs retained); the final inventory check compares every collection
   against the baseline taken before the run, so a leftover of any name
   fails it, not only `acc-`-prefixed ones — it does not require every

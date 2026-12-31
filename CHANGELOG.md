@@ -5,6 +5,25 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A machine replacement plans cleanly with an unknown `disk_id`** (and
+  any other create value an unresolved expression leaves unknown — see the
+  entry above). The dependent-disk shape and Create's continued refusal
+  carry unit tests.
+- **A network create whose range the cluster picks itself lands known in
+  state.** virtax 0.1.29 addresses networks net by net, so its create reply
+  no longer names a range; the network resource then copied the create
+  plan's range — the Computed attribute's unknown — into state and failed
+  every apply that omitted `range` ("provider still indicated an unknown
+  value"). The prior-range carry now copies only a known prior: a null or
+  unknown prior leaves state null, a read-back fills it, and a network the
+  state names a range for still carries it through an update whose reply
+  omits the range. Unit tests cover the cluster-picked create, the
+  read-back, and the carried prior.
+
 ## [0.4.3] - 2026-12-31
 
 ### Fixed
@@ -44,13 +63,19 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   host, public port, secret store, registry credential) already hold: the
   empty-id removal was answered not-found and read as a successful delete
   that silently orphaned the object.
-- **A replacement plans cleanly with unresolved egress attributes.** The
-  replacement's create-like re-plan re-derives `egress_all` and
-  `egress_rules` (or leaves a configured expression unknown until Terraform
-  resolves it at apply); the create-side value check ran against that plan
-  and refused the unknowns, failing a replacement Terraform would make. The
-  check reads the configuration for them on this path; Create itself keeps
-  the plan-side refusal.
+- **A replacement plans cleanly with unresolved create values.** The
+  replacement's create-like re-plan leaves values unknown that Terraform
+  resolves before the apply's create RPC: the re-derived `egress_all` and
+  `egress_rules`, and any attribute the configuration computes over a
+  resource made in the same apply — the replacement's own boot disk
+  (`disk_id = virtax_disk.other.id`, the import→replace flow) or a
+  command over a disk Terraform creates first. The create-side value
+  check ran against that plan and refused the unknowns, failing a
+  replacement Terraform would make, with the replaced machine still
+  standing. The check now reads the configuration for the whole set on
+  this path; Create keeps the plan-side refusal, and the early checks
+  that read known values (non-OCI shapes, ceilings, fork inheritance)
+  still fail the plan while the replaced machine is intact.
 - **The acceptance baseline reads secret stores with vx's two-word list**
   (`vx secret store list`): the loop asked for a collection literally named
   "secret store" and refused to run.

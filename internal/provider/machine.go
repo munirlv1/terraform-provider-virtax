@@ -747,16 +747,24 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		var state machineModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 		if !resp.Diagnostics.HasError() && machinePlansReplacement(cfg, plan, state) {
-			// The replacement's create-like re-plan leaves the derived
-			// attributes unknown (phase/on/ip_address always; egress_all and
-			// egress_rules when the configuration's own expressions have not
-			// resolved yet). The create-side value check runs against this
-			// plan, so it reads the configuration for what the re-plan leaves
-			// unresolved — refusing the plan's unknown there would fail a
-			// replacement Terraform would make at apply, with the replaced
-			// machine still standing. Create itself keeps the plan-side check.
+			// The replacement's create-like re-plan leaves values unknown
+			// that the apply resolves before its create RPC: the derived
+			// attributes (phase/on/ip_address always; egress_all and
+			// egress_rules re-derived, or a configured expression Terraform
+			// resolves then), and any attribute whose configuration is an
+			// expression over a resource made in the same apply — a boot
+			// disk being replaced (disk_id = virtax_disk.other.id, the
+			// import→replace flow) or a command over a disk Terraform
+			// creates first. The create-side value check runs against this
+			// plan, so refusing the plan's unknowns here would fail
+			// replacements Terraform makes at apply, with the replaced
+			// machine still standing — every one of these values is known
+			// on the apply's own plan, where Create re-runs the same check
+			// (and refuses a value still unknown there, before any RPC).
+			// The checks that read KNOWN values keep failing the plan
+			// early: non-OCI shapes, ceilings, fork inheritance.
 			env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
-			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, "egress_all", "egress_rules")
+			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, replacementPlanUnknowns...)
 			validateNonOCICreate(plan, env, &resp.Diagnostics)
 			validateMachineCeilings(plan, &resp.Diagnostics)
 			if !resp.Diagnostics.HasError() && !emptyString(plan.PointID) {
@@ -1126,6 +1134,18 @@ func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnosti
 	validateResolvedMachineValues(plan, cfg, true, diags)
 }
 
+// replacementPlanUnknowns names every attribute the create-side value check
+// may leave unknown on the replacement's create-like re-plan: the value
+// Terraform resolves before the apply's create RPC, where Create re-runs the
+// check without any carve-out. The replacement path only fails the plan
+// early on the checks that read known values (non-OCI shapes, ceilings,
+// fork inheritance).
+var replacementPlanUnknowns = []string{
+	"disk_id", "kind", "cpus", "memory_bytes", "max_cpus", "max_memory_bytes",
+	"command", "args", "env", "env_secret", "env_from", "secret_files",
+	"network_id", "running", "egress_all", "egress_rules", "name", "labels", "tags",
+}
+
 // validateResolvedMachineValues refuses values an RPC cannot represent: an
 // unknown would convert to a zero value or an allow-all policy. An omitted
 // description is exempt on update too: a create that omitted labels or tags
@@ -1135,9 +1155,10 @@ func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnosti
 // state. An explicitly configured unknown is still refused, on both paths: it
 // may resolve to something the request would misrepresent. allowUnknown
 // names attributes whose plan-side unknown must not fail THIS call: the
-// replacement's create-like re-plan re-derives them (or leaves a configured
-// expression unresolved, which Terraform resolves before the apply's RPC),
-// and the caller checks the rest of the plan itself.
+// replacement's create-like re-plan leaves values unknown that the apply
+// resolves before its create RPC, and the caller checks the rest of the
+// plan itself (replacementPlanUnknowns is the full set; egress was the
+// first carve-out).
 func validateResolvedMachineValues(plan, cfg machineModel, create bool, diags *diag.Diagnostics, allowUnknown ...string) {
 	fork := !emptyString(plan.PointID)
 	allowed := map[string]bool{}
