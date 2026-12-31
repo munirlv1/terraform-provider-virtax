@@ -597,6 +597,12 @@ func runProvenUpdateApprove(t *testing.T, c client.Client, state provenChangeMod
 	}
 	plan := state
 	plan.Approve = types.StringValue(approve)
+	// The framework plans approve = config (the attribute has no
+	// UseStateForUnknown and no Computed side), so the plan's approve is
+	// what the operator set, whatever the state holds — including the
+	// empty approve a failed apply resets the state to. Mirroring it here
+	// keeps the already-promoted re-assert path a real no-op instead of a
+	// diff only this harness would see.
 	planned := tfsdk.Plan{Schema: sch}
 	if diags := planned.Set(ctx, plan); diags.HasError() {
 		t.Fatalf("plan: %v", diags)

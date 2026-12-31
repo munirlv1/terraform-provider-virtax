@@ -1420,6 +1420,18 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 
 	out := state
 	out.Approve = types.StringValue(approve)
+	// From here to the end of the function the approve is a retryable
+	// claim: if this apply fails on the cluster's side (a capture, a fork,
+	// a stage, a run that never finished), the state must keep the proof
+	// and RESET the approve to what the state carried, so the unchanged
+	// configuration still plans a diff and the next apply can retry the
+	// promotion. Leaving the approve in the state on these paths would
+	// make the re-apply a no-op ("already handled") with nothing retried.
+	// The disapproved path above and the already-done no-op path below
+	// keep the approve the plan carries, on purpose: the first marks a
+	// human decision, the second a completed promotion.
+	retryApprove := state.Approve
+	out.RollbackPointID = state.RollbackPointID
 	// name, labels and tags are configuration an Update applies in place
 	// (only machine_id, task, agent_command and check replace), so the
 	// plan's values land in the state instead of being dropped.
@@ -1449,6 +1461,12 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		// proof: retry below, the marker write is redone. Another script's
 		// marker: refused.
 		if existing != state.ProofID.ValueString() {
+			// Another change's marker: this promotion never ran. Reset the
+			// approve like every other retryable failure, so the next apply
+			// (after the human removed the other marker) still plans the
+			// promotion instead of reading as already handled.
+			out.Approve = retryApprove
+			resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 			resp.Diagnostics.AddError("Promotion refused",
 				fmt.Sprintf("production holds the promotion marker %q of another change; remove that marker "+
 					"(or that change's resource) before promoting this one.", existing))
@@ -1516,10 +1534,13 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 			// error — writeState is not yet in scope, and returning
 			// without it would strand them (the next apply would start
 			// from a state that names no leftovers and never remove
-			// them).
+			// them). The approve resets to the state's old value: the
+			// promotion did not happen, and the unchanged configuration
+			// must still plan a diff to retry.
 			out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
 			out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
 			out.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+			out.Approve = retryApprove
 			resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 			resp.Diagnostics.AddError("Capture rollback point failed", err.Error())
 			return
@@ -1540,12 +1561,18 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		}
 	}
 	// From here, every failure path keeps the rollback point in state.
-	writeState := func() {
+	// writeState records the approve the caller names: every failure path
+	// passes the reset (retryApprove, the state's old claim — the next
+	// apply of the unchanged configuration must still plan a diff to
+	// retry), and the success tail passes the plan's approve, whose
+	// promotion the cluster has verified by then.
+	writeState := func(approveToRecord types.String) {
 		out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
 		out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
 		// The live rollback point never sits in leftover_points: it is
 		// named by rollback_point_id, and destroy removes it from there.
 		out.LeftoverPoints = setOfStrings(ctx, withoutID(record.PointIDs, rollback), &resp.Diagnostics)
+		out.Approve = approveToRecord
 		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 	}
 
@@ -1563,7 +1590,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		provenForkName(nameBase, provenForkRetest), &record, forkDesc, nil)
 	if err != nil {
 		out.Status = types.StringValue(provenStatusProven)
-		writeState()
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Fork C failed", err.Error())
 		return
 	}
@@ -1594,7 +1621,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 			record.DiskIDs = compactIDs(withoutID(record.DiskIDs, forkCDisk))
 		}
 		out.Status = types.StringValue(provenStatusProven)
-		writeState()
+		writeState(retryApprove)
 		resp.Diagnostics.AddError(summary, err.Error())
 	}
 	if err := writeMachineFileAtomic(ctx, r.client, forkC.ID, provenMarkerPath, state.ProofID.ValueString()); err != nil {
@@ -1647,7 +1674,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// change may be half-applied, a human decides, and needs_human stands.
 	failStage := func(summary string, err error) {
 		out.Status = types.StringValue(provenStatusProven)
-		writeState()
+		writeState(retryApprove)
 		resp.Diagnostics.AddError(summary, err.Error()+
 			" — the proof stands, and the next apply retries the promotion.")
 	}
@@ -1680,14 +1707,14 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		[]string{"sh", "-c", provenRunnerScript(state.Check.ValueString(), state.ProofID.ValueString())}, nil, provenScriptTimeout)
 	if err != nil {
 		out.Status = types.StringValue(provenStatusNeedsHuman)
-		writeState()
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Change script on production failed", err.Error()+
 			" — production may hold a half-applied change; the rollback point is in rollback_point_id and no rollback was performed.")
 		return
 	}
 	if !runRes.Ok() {
 		out.Status = types.StringValue(provenStatusNeedsHuman)
-		writeState()
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Change script or check on production failed",
 			fmt.Sprintf("the change script or its check failed in production: %s — the rollback point is "+
 				"in rollback_point_id; no rollback was performed.", checkOutputTail(runRes, llmKey, sshKey)))
@@ -1700,7 +1727,7 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// plus rename, so a torn write cannot leave a half proof_id under the
 	// stamp's name.
 	if err := writeMachineFileAtomic(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done", state.ProofID.ValueString()); err != nil {
-		writeState()
+		writeState(out.Approve)
 		resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
 			" — the production run passed; the next apply retries the promotion and runs the script again.")
 		return
@@ -1711,13 +1738,13 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// what ties both files to this change.
 	finalMarker, merr := readMarker(ctx, r.client, state.MachineID.ValueString())
 	if merr != nil {
-		writeState()
+		writeState(out.Approve)
 		resp.Diagnostics.AddError("Verify promotion marker failed", merr.Error()+
 			" — the run passed and the stamp is written; the next apply verifies without running the script again.")
 		return
 	}
 	if finalMarker != state.ProofID.ValueString() {
-		writeState()
+		writeState(out.Approve)
 		resp.Diagnostics.AddError("Promotion marker does not hold the proof",
 			fmt.Sprintf("after the run, the marker on production reads %q, not this change's proof %q: "+
 				"something on the machine moved it. The run itself passed; a human decides what stands.",
@@ -1725,7 +1752,10 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 	out.Status = types.StringValue(provenStatusPromoted)
-	writeState()
+	// The promotion stands, verified on the cluster: the approve that made
+	// it becomes the state's — every earlier writeState on the way here
+	// carried the reset, this one is the success the claim paid for.
+	writeState(types.StringValue(approve))
 }
 
 // cleanupStale removes the leftovers of earlier applies the state's
