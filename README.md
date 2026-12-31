@@ -81,11 +81,10 @@ resource "virtax_proven_change" "marker" {
   # The agent's key is NOT put in the prompt or the command line: it travels
   # on the agent's stdin (task, credentials marker, keys). The wrapper below
   # reads stdin exactly once into a variable (two readers would race over
-  # one stream), parks it in the artifacts file for the provider's leak
-  # check, keeps the credentials section out of the prompt, and hands claude
-  # its key through the environment — so the key never lands in argv, `ps`,
-  # or the prompt itself.
-  agent_command = "stdin=$(cat); printf '%s' \"$stdin\" > /root/change-artifacts/agent-stdin.txt; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt); VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt) claude --dangerously-skip-permissions -p \"$prompt\""
+  # one stream), keeps the credentials section out of the prompt, and hands
+  # claude its key through the environment — so the key never lands in argv,
+  # `ps`, the prompt itself, or a file in the agent's working directory.
+  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); VIRTAX_AGENT_LLM_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p'); VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_SSH_KEY=//p') claude --dangerously-skip-permissions -p \"$prompt\""
   check = <<-EOT
     content=$(cat /var/lib/demo/marker 2>/dev/null)
     test "$content" = changed-by-proven-demo || { echo "marker says '$content'"; exit 1; }

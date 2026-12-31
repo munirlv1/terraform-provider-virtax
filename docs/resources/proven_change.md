@@ -76,10 +76,11 @@ resource "virtax_proven_change" "tls" {
   # consumes stdin before the agent reads it, and putting the key in the
   # command line exposes it to `ps` and any command logging. The wrapper
   # below reads stdin exactly once into a variable (two readers would race
-  # over one stream), parks the whole stdin in the artifacts file for the
-  # provider's leak check, cuts the credentials section out of the prompt,
-  # and hands claude its LLM key through the environment instead of argv:
-  agent_command = "stdin=$(cat); printf '%s' \"$stdin\" > /root/change-artifacts/agent-stdin.txt; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt); VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt) claude --dangerously-skip-permissions -p \"$prompt\""
+  # over one stream), cuts the credentials section out of the prompt, and
+  # hands claude its LLM key and SSH key through the environment instead of
+  # argv — no credential is written to a file the agent or its change script
+  # could read:
+  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); VIRTAX_AGENT_LLM_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p'); VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_SSH_KEY=//p') claude --dangerously-skip-permissions -p \"$prompt\""
   check = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)
