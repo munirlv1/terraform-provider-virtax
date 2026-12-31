@@ -804,3 +804,36 @@ func TestProvenFreshCaptureClearsStaleRunProofBeforeRun(t *testing.T) {
 		t.Error("the change did not take effect")
 	}
 }
+
+// A symlink at the temp file's name must not take the staged content: the
+// temp-name check refuses before the write, so the marker content cannot
+// be redirected elsewhere on the machine by pre-planting a symlink at
+// marker.tmp (the real-path check behind the rename cannot see it).
+func TestProvenSymlinkAtTempNameRefusesBeforeStaging(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	sawTempWrite := false
+	f.handler = func(e *fakeExec) fakeExecAnswer {
+		cmd := strings.Join(e.Command, " ")
+		if e.Machine == machineID && strings.Contains(cmd, "cat > \""+tmpName(provenMarkerPath)+"\"") {
+			sawTempWrite = true
+		}
+		// The temp-name check (-h on marker.tmp) refuses.
+		if e.Machine == machineID && strings.Contains(cmd, "-h "+shQuote(tmpName(provenMarkerPath))) {
+			return fakeExecAnswer{code: 92, stderr: []byte("refusing: is a symlink")}
+		}
+		return h(e)
+	}
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("create: %v", diags.diags)
+	}
+	_, udiags := runProvenUpdateApprove(t, c, got, got.ProofID.ValueString())
+	if !udiags.hasError() {
+		t.Fatalf("update diags = %v, want the temp-symlink refusal", udiags.diags)
+	}
+	if sawTempWrite {
+		t.Error("the content was staged through the symlinked temp name")
+	}
+}

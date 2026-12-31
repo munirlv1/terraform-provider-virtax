@@ -743,6 +743,14 @@ func tmpName(path string) string { return path + ".tmp" }
 // whatever wrote it) must not redirect the provider's writes elsewhere on
 // the machine.
 func writeMachineFileAtomic(ctx context.Context, c client.Client, machineID, path, content string) error {
+	// A symlink at the temp name would take the content write into
+	// whatever it points at, and a directory in its place fails the write —
+	// refused here, before anything is staged. The real path's symlink
+	// check rides with the rename below. The directory exists or the
+	// content write's mkdir -p makes it.
+	if err := refuseMachineSymlink(ctx, c, machineID, tmpName(path)); err != nil {
+		return err
+	}
 	// The content stages through the sibling temp file first: the rename
 	// below only ever moves a fully written file.
 	if err := writeMachineFile(ctx, c, machineID, tmpName(path), content); err != nil {
@@ -758,6 +766,20 @@ func writeMachineFileAtomic(ctx context.Context, c client.Client, machineID, pat
 	}
 	if !res.Ok() {
 		return fmt.Errorf("move %s into place on %s: exited %d: %s", path, machineID, res.ExitCode, res.Tail("stderr", 400))
+	}
+	return nil
+}
+
+// refuseMachineSymlink fails the write when the path is a symlink, before
+// any content is written through it.
+func refuseMachineSymlink(ctx context.Context, c client.Client, machineID, path string) error {
+	res, err := c.ExecMachine(ctx, machineID, []string{"sh", "-c",
+		"if [ -h " + shQuote(path) + " ]; then echo " + shQuote("refusing: "+path+" is a symlink") + " >&2; exit 92; fi"}, nil, time.Minute)
+	if err != nil {
+		return fmt.Errorf("check %s on %s: %w", path, machineID, err)
+	}
+	if !res.Ok() {
+		return fmt.Errorf("check %s on %s: exited %d: %s", path, machineID, res.ExitCode, res.Tail("stderr", 400))
 	}
 	return nil
 }
