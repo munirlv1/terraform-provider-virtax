@@ -425,7 +425,14 @@ trap 'exit 129' HUP
 # fails the run here rather than leaving the sweep blind.
 declare -A BASELINE=()
 for kind in machine network disk port point host gateway "secret store" registry-credential; do
-  if ! baseline=$("$VX" "$kind" list --json 2>/dev/null) ||
+  # "secret store" is two words to vx (secret store list): a plain
+  # "$kind" list would ask for the list of a collection literally named
+  # "secret store" and fail the run here.
+  case "$kind" in
+    "secret store") list_cmd=("$VX" secret store list) ;;
+    *)              list_cmd=("$VX" "$kind" list) ;;
+  esac
+  if ! baseline=$("${list_cmd[@]}" --json 2>/dev/null) ||
      ! printf '%s' "$baseline" | jq -e "if type == \"object\" then . else error end" >/dev/null; then
     echo "could not read the $kind baseline inventory; refusing to run without it" >&2
     exit 1
