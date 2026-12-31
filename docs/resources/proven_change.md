@@ -74,9 +74,12 @@ resource "virtax_proven_change" "tls" {
   # agent's stdin (the task, then a credentials marker, then the keys), read
   # by the agent from stdin. `claude -p "$(cat)"` here would be wrong — $(cat)
   # consumes stdin before the agent reads it, and putting the key in the
-  # command line exposes it to `ps` and any command logging. A wrapper that
-  # reads stdin keeps the key out of argv:
-  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\" && sed -n '/^--- credentials/,$p' >> /root/change-artifacts/agent-stdin.txt"
+  # command line exposes it to `ps` and any command logging. The wrapper
+  # below reads stdin exactly once into a variable (two readers would race
+  # over one stream), parks the whole stdin in the artifacts file for the
+  # provider's leak check, cuts the credentials section out of the prompt,
+  # and hands claude its LLM key through the environment instead of argv:
+  agent_command = "stdin=$(cat); printf '%s' \"$stdin\" > /root/change-artifacts/agent-stdin.txt; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt); VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt) claude --dangerously-skip-permissions -p \"$prompt\""
   check = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)

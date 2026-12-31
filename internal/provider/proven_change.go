@@ -290,6 +290,18 @@ func provenAgentStdin(task, llmKey, sshKey string) string {
 // the machine on stdin of one exec and runs through sh -c, so nothing in
 // the configuration can inject into the runner.
 
+// provenAgentExampleWrapper is the agent_command the docs, the Registry
+// snippet and the README show for a real agent. stdin is read exactly once
+// into a file (two readers would race over one stream), the credentials
+// section stays out of the prompt the agent sees, the LLM key travels to
+// claude through its environment variable instead of argv or the prompt,
+// and the parked stdin lands in the artifacts directory for the provider's
+// leak check.
+const provenAgentExampleWrapper = `stdin=$(cat); printf '%s' "$stdin" > /root/change-artifacts/agent-stdin.txt` +
+	`; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt)` +
+	`; VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt)` +
+	` claude --dangerously-skip-permissions -p "$prompt"`
+
 // provenAgentDriver wraps agent_command on fork A: the artifacts directory
 // cleared and made fresh (a stale change.sh from an earlier attempt on the
 // same fork must never be dumped as this run's artifact), the command run,

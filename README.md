@@ -79,10 +79,13 @@ resource "virtax_proven_change" "marker" {
   machine_id    = virtax_machine.target.id
   task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo."
   # The agent's key is NOT put in the prompt or the command line: it travels
-  # on the agent's stdin (task, credentials marker, keys). The command below
-  # strips the credentials section before the prompt, so the key never lands
-  # in argv, `ps`, or the prompt itself.
-  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\""
+  # on the agent's stdin (task, credentials marker, keys). The wrapper below
+  # reads stdin exactly once into a variable (two readers would race over
+  # one stream), parks it in the artifacts file for the provider's leak
+  # check, keeps the credentials section out of the prompt, and hands claude
+  # its key through the environment — so the key never lands in argv, `ps`,
+  # or the prompt itself.
+  agent_command = "stdin=$(cat); printf '%s' \"$stdin\" > /root/change-artifacts/agent-stdin.txt; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt); VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt) claude --dangerously-skip-permissions -p \"$prompt\""
   check = <<-EOT
     content=$(cat /var/lib/demo/marker 2>/dev/null)
     test "$content" = changed-by-proven-demo || { echo "marker says '$content'"; exit 1; }
@@ -480,7 +483,8 @@ kept. `virtax_disk` and `virtax_point` also take `pinned` (see below).
 # This is NOT an allowlist: rules run in order and traffic no rule matches is
 # LET OUT. The two rules below deny SMTP and pin inside traffic — everything
 # else still leaves. To restrict for real, end the list with a deny to
-# 0.0.0.0/0, or set egress_all = false with the rules you need kept.
+# 0.0.0.0/0 (egress_all cannot be set beside rules, and egress_all = false
+# on its own is deny-everything, not an allow-list).
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = virtax_disk.nginx.id
@@ -504,7 +508,7 @@ resource "virtax_machine" "web" {
 ```
 
 Rules are tried in order; traffic no rule matches is let out. Set
-`egress_all = false` with no rules to let nothing out, set `egress_all = true`
+`egress_all = true`
 (or omit egress on a new machine) to let everything out, or change
 `egress_rules` in place. An empty `egress_rules = []` is rejected at plan
 time, or at apply when the list was not known at plan and resolves to empty:
@@ -514,9 +518,8 @@ omit the attribute to have no rules.
 machine that holds rules clears its policy to allow-all. "Neither attribute
 set" means no rules, so the plan shows the rules' removal and `egress_all`
 going to `true` — the apply really sends that clear. To keep a machine's
-rules, declare them in configuration; to keep a deny-all policy, set
-`egress_all = false`. A new machine with neither attribute set simply gets
-the default allow-all.
+rules, declare them in configuration. A new machine with neither attribute
+set simply gets the default allow-all.
 
 A value that is not known at plan time — one that depends on a resource made in
 the same apply — is read from the resolved configuration at apply, so the rule

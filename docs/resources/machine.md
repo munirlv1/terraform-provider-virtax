@@ -47,6 +47,11 @@ resource "virtax_machine" "web" {
   cpus       = 1
   labels     = { app = "demo" }
 
+  # NOT an allowlist on its own: rules are tried in order and traffic no rule
+  # matches is LET OUT. These two rules deny SMTP and pin inside traffic, but
+  # everything else still leaves. For a machine that may reach only what it
+  # needs, end the list with a deny to 0.0.0.0/0 (egress_all cannot be set
+  # beside rules, and egress_all = false on its own is deny-everything).
   egress_rules = [
     {
       action   = "deny"
@@ -67,9 +72,10 @@ resource "virtax_machine" "web" {
 ~> **Warning:** on an **existing** machine that holds egress rules, a
 configuration that omits both `egress_all` and `egress_rules` clears the
 machine's egress policy to allow-all. The plan shows the rules' removal and
-`egress_all` going to `true`, and the apply sends it. Declare
-`egress_rules` (or set `egress_all = false` for deny-all) to keep a policy.
-A new machine with neither attribute set simply gets the default allow-all.
+`egress_all` going to `true`, and the apply sends it. Declare `egress_rules`
+to keep a policy — `egress_all` cannot be set beside rules, and
+`egress_all = false` on its own is deny-everything. A new machine with
+neither attribute set simply gets the default allow-all.
 
 ### Fork from a point
 

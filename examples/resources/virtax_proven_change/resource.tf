@@ -24,10 +24,11 @@ resource "virtax_proven_change" "tls" {
   name       = "web-tls-hardening"
   task       = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
   # The agent's key travels on stdin (task, credentials marker, keys) — never
-  # argv or the prompt. The wrapper below reads stdin once, keeps the
-  # credentials section out of the prompt the agent sees, and appends it to
-  # an artifacts file for the provider's leak check:
-  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\" && sed -n '/^--- credentials/,$p' >> /root/change-artifacts/agent-stdin.txt"
+  # argv or the prompt. The wrapper below reads stdin once into a variable
+  # (two readers would race over one stream), parks it in the artifacts file
+  # for the provider's leak check, keeps the credentials section out of the
+  # prompt, and hands claude its key through the environment:
+  agent_command = "stdin=$(cat); printf '%s' \"$stdin\" > /root/change-artifacts/agent-stdin.txt; prompt=$(sed '/^--- credentials/,$d' /root/change-artifacts/agent-stdin.txt); VIRTAX_AGENT_LLM_KEY=$(sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p' /root/change-artifacts/agent-stdin.txt) claude --dangerously-skip-permissions -p \"$prompt\""
   check         = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)
