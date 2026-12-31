@@ -1293,7 +1293,7 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	fork := !emptyString(plan.PointID)
 	forkClearsEnv := fork && environmentEmpty(env) && envConfigured(plan)
 	postCreateEnv := fork && !environmentEmpty(env)
-	runningCreate := !postCreateEnv && plan.Running.ValueBool()
+	runningCreate := !postCreateEnv && !forkClearsEnv && plan.Running.ValueBool()
 	m, err := r.client.CreateMachine(ctx, spec, runningCreate)
 	environmentConfirmed := !fork || environmentEmpty(env) || forkClearsEnv
 	if m != nil && err == nil && (postCreateEnv || forkClearsEnv || !plan.Running.ValueBool()) {

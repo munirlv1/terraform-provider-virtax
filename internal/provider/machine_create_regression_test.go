@@ -565,4 +565,27 @@ func TestMachineCreateForkExplicitEmptyEnvSendsClearingRPC(t *testing.T) {
 	if strings.Contains(strings.Join(stub.calls, ","), "environment") {
 		t.Errorf("calls = %v, want no environment RPC when env is omitted (the fork inherits)", stub.calls)
 	}
+
+	// Explicit empty with running = true must NOT boot the fork running
+	// first: the create request says start=false, so the fork never runs
+	// with the point's captured variables before the clearing RPC lands.
+	// A snapshot or an event watcher watching between create and stop would
+	// otherwise see the machine running on the inherited environment the
+	// configuration explicitly asked to clear.
+	plan, cfg = base()
+	plan.Env = types.MapValueMust(types.StringType, map[string]attr.Value{})
+	cfg.Env = plan.Env
+	plan.Running = types.BoolValue(true)
+	cfg.Running = types.BoolValue(true)
+	stub = createMachineStub()
+	got, resp, stateSet = runMachineCreateConfig(t, stub, plan, cfg)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create with env = {} and running = true: %v", resp.Diagnostics)
+	}
+	if !stateSet || got.ID.ValueString() != "mch_created" {
+		t.Fatalf("state set/ID = %t/%q, want created machine", stateSet, got.ID.ValueString())
+	}
+	if strings.Join(stub.calls, ",") != "create,stop,environment,start" {
+		t.Fatalf("calls = %v, want the fork created stopped and cleared before its start", stub.calls)
+	}
 }
