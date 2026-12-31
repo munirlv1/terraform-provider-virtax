@@ -231,6 +231,11 @@ func (fs *fakeFS) put(machine, path, content string) {
 	m[path] = content
 }
 
+// ran returns the modeled `.ran` run proof ("" when it is not there).
+func (fs *fakeFS) ran(machine string) string {
+	return fs.file(machine, provenMarkerPath+".ran")
+}
+
 // fsHandler is a full handler: the agent run answers with the given change
 // script's artifact dump, everything else goes through the modeled
 // filesystem.

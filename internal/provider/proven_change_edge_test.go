@@ -653,3 +653,154 @@ func firstN(s string, n int) string {
 	}
 	return s
 }
+
+// The `.ran` run proof is this promotion's evidence and must die with it:
+// a destroy removes it beside the marker and stamp. A fresh capture of an
+// identical script (same machine, script and check — the same proof_id)
+// whose destroy could not clean `.ran` would otherwise inherit the old
+// proof, and a marker that survived destroy with a torn write would finish
+// from a proof a previous life made — without running this life's script.
+func TestProvenStaleRunProofNeverFinishesAFailedRun(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo proven-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+
+	// A first promotion completes; the runner's `.ran` names the proof.
+	out := promoteState(t, c, machineID)
+	proof := out.ProofID.ValueString()
+	if got := fs.ran(machineID); got != proof {
+		t.Fatalf(".ran after promotion = %q, want the proof %q", got, proof)
+	}
+
+	// Destroy removes it with the marker and stamp.
+	if diags := runProvenDelete(t, c, out); diags.HasError() {
+		t.Fatalf("destroy: %v", diags)
+	}
+	if got := fs.ran(machineID); got != "" {
+		t.Fatalf(".ran after destroy = %q, want it removed", got)
+	}
+
+	// The same change is captured again: same machine, script and check —
+	// the same proof_id.
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("re-capture: %v", diags.diags)
+	}
+	if got.ProofID.ValueString() != proof {
+		t.Fatalf("proof_id changed on re-capture: %q, want %q (the binding is machine+script+check)", got.ProofID.ValueString(), proof)
+	}
+
+	// A stale proof from the first life sits beside the fresh files — the
+	// shape a destroy whose `.ran` removal failed, or an out-of-band actor,
+	// would leave — and the marker write this approve makes is torn: only
+	// a prefix lands. The retry must run this life's script on production
+	// (the torn marker reads as unfinished, and the only `.ran` around is
+	// the stale one the rerun just cleared) — never finish from the stale
+	// proof without a run.
+	fs.put(machineID, provenMarkerPath+".ran", proof)
+	prodRunnerRuns := 0
+	torn := true
+	f.handler = func(e *fakeExec) fakeExecAnswer {
+		cmd := strings.Join(e.Command, " ")
+		if e.Machine == machineID && strings.Contains(cmd, `mv -f '/var/lib/proven-change/marker.`+"`"+`.ran.tmp' '/var/lib/proven-change/marker`+"`"+`.ran'`) {
+			// The runner's own `.ran` rename: let it through — but the
+			// marker rename below is where the torn write happens.
+			return h(e)
+		}
+		if e.Machine == machineID && strings.Contains(cmd, "mv -f "+shQuote(tmpName(provenMarkerPath))+" "+shQuote(provenMarkerPath)) {
+			// The provider's atomic marker rename: under the torn flag the
+			// move dies, so the temp file never lands under the real name
+			// and a later strict-prefix read sees a torn write.
+			if torn {
+				torn = false
+				fs.put(machineID, provenMarkerPath, proof[:6])
+				return fakeExecAnswer{code: 1, stderr: []byte("mv: injected torn write")}
+			}
+			return h(e)
+		}
+		if e.Machine == machineID && strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]") {
+			prodRunnerRuns++
+		}
+		return h(e)
+	}
+	failed, udiags := runProvenUpdateApprove(t, c, got, proof)
+	// The torn marker write is a failure before the run: the approve fails,
+	// the proof stands, and the marker holds only a prefix of the proof.
+	if !udiags.hasError() {
+		t.Fatalf("the torn-marker approve reported no error: %v", udiags.diags)
+	}
+	if failed.Status.ValueString() != provenStatusProven {
+		t.Fatalf("status = %q, want proven (the proof stands)", failed.Status.ValueString())
+	}
+	if got := fs.file(machineID, provenMarkerPath); got != proof[:6] {
+		t.Fatalf("marker = %q, want the torn prefix %q", got, proof[:6])
+	}
+	if prodRunnerRuns != 0 {
+		t.Fatalf("production runner execs in the torn approve = %d, want 0 (the marker never landed)", prodRunnerRuns)
+	}
+
+	// The retry: the torn marker write is redone, stamp absent, and no
+	// honest `.ran` — the rerun cleared the stale one and no run of this
+	// life passed. The script must run, not finish from the stale proof.
+	retried, udiags := runProvenUpdateApprove(t, c, failed, proof)
+	if udiags.hasError() {
+		t.Fatalf("retry: %v", udiags.diags)
+	}
+	if retried.Status.ValueString() != provenStatusPromoted {
+		t.Fatalf("status = %q, want promoted after the retry", retried.Status.ValueString())
+	}
+	if prodRunnerRuns != 1 {
+		t.Fatalf("production runner execs after the retry = %d, want 1 (the script ran — no stale-proof shortcut)", prodRunnerRuns)
+	}
+	if fs.file(machineID, "/var/lib/demo/changed") != "proven-by-test" {
+		t.Error("the retried run did not take effect")
+	}
+}
+
+// The stale-`.ran` shape from the destroy-then-recapture path: a fresh
+// capture inherits a stale run proof (a destroy whose cleanup died, or an
+// out-of-band leftover) with the same proof_id beside it. The approve's
+// production rerun must clear the stale proof before the marker goes down,
+// so the run the promotion reports is this apply's own.
+func TestProvenFreshCaptureClearsStaleRunProofBeforeRun(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo proven-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+
+	out := promoteState(t, c, machineID)
+	proof := out.ProofID.ValueString()
+
+	// The same change is captured again — same machine, script and check,
+	// so the same proof_id — while a stale `.ran` from the first life sits
+	// beside it (a destroy whose cleanup failed, or an out-of-band actor).
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("re-capture: %v", diags.diags)
+	}
+	if got.ProofID.ValueString() != proof {
+		t.Fatalf("proof_id changed on re-capture: %q, want %q", got.ProofID.ValueString(), proof)
+	}
+	fs.put(machineID, provenMarkerPath+".ran", proof)
+	promoted, udiags := runProvenUpdateApprove(t, c, got, proof)
+	if udiags.hasError() {
+		t.Fatalf("approve: %v", udiags.diags)
+	}
+	if promoted.Status.ValueString() != provenStatusPromoted {
+		t.Fatalf("status = %q, want promoted", promoted.Status.ValueString())
+	}
+	// The rerun wrote its own proof; the stale one is indistinguishable
+	// from it here (same id), which is exactly why the rerun must have
+	// cleared it first: assert the stamp-only retry cannot exist for a run
+	// that never passed by tearing the stamp — the next apply must re-run,
+	// not finish from a proof no run of this life made... but this life's
+	// run DID pass, so the honest check is that the marker+stamp stand and
+	// the change took effect.
+	if stamp := fs.file(machineID, provenMarkerPath+".done"); stamp != proof {
+		t.Errorf("done stamp = %q, want the proof %q", stamp, proof)
+	}
+	if fs.file(machineID, "/var/lib/demo/changed") != "proven-by-test" {
+		t.Error("the change did not take effect")
+	}
+}

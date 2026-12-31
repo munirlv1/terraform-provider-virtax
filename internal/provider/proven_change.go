@@ -1620,16 +1620,21 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		failStage("Stage the change script on production failed", err)
 		return
 	}
-	// A stale stamp of an earlier promotion (this proof's marker retried
-	// while an older change's stamp still sat beside it, or a leftover from
-	// a torn write) must not survive into this run: an old stamp naming
-	// another proof would read as unfinished, but a *matching* stale stamp
-	// could make a torn run read as completed. It goes before the marker —
-	// once the marker stands, the stamp pair decides "promoted" — and its
-	// removal is best-effort: a failure here is a failure before the
+	// A stale stamp or run proof of an earlier run must not survive into
+	// this run: an old stamp naming another proof would read as unfinished,
+	// but a *matching* stale stamp could make a torn run read as completed,
+	// and a stale `.ran` beside a re-captured identical script (same proof
+	// id) would let a failed run's retry finish without running the script.
+	// They go before the marker — once the marker stands, the stamp pair
+	// decides "promoted" and `.ran` decides "the run passed here" — and
+	// their removal is best-effort: a failure here is a failure before the
 	// marker, which the retry below rewrites whole.
 	if err := removeMachineFile(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done"); err != nil {
 		failStage("Clear the promotion's old done stamp failed", err)
+		return
+	}
+	if err := removeMachineFile(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".ran"); err != nil {
+		failStage("Clear the promotion's old run proof failed", err)
 		return
 	}
 	if err := writeMachineFileAtomic(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath, state.ProofID.ValueString()); err != nil {
@@ -1774,6 +1779,11 @@ func (r *provenChangeResource) cleanupProductionFiles(ctx context.Context, diags
 		}
 	}
 	if marker != "" {
+		// The run proof goes with them: it is this promotion's evidence,
+		// and a stale one beside a re-captured identical script (same
+		// machine, same script and check — the same proof_id) would let a
+		// later unfinished run finish from a proof the machine never made.
+		remove(provenMarkerPath + ".ran")
 		remove(provenMarkerPath + ".done")
 		remove(provenMarkerPath)
 	}
