@@ -165,8 +165,9 @@ func portTargetFromModel(plan publicPortModel) *client.PortTarget {
 }
 
 func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan publicPortModel
+	var plan, cfg publicPortModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -175,14 +176,17 @@ func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Invalid protocol", fmt.Sprintf("protocol %q is not tcp or udp", protocol))
 		return
 	}
-	// An unknown must never become an allocation request without it: an
-	// unknown address or port would ask the cluster to pick one while the
-	// configuration names one, and an unknown net or target_port would route
-	// to net "" on port 0.
-	if unknownString(plan.Address) || unknownInt64(plan.Port) ||
-		unknownString(plan.Net) || unknownInt64(plan.TargetPort) || unknownString(plan.MachineID) {
+	// A value the CONFIGURATION names but Terraform has not resolved must
+	// never reach the allocate RPC: an unknown configured address or port
+	// would ask the cluster to pick one while the configuration names one,
+	// and an unknown configured net or target_port would route to net "" on
+	// port 0. An unknown an OMITTED optional+computed attribute plans is the
+	// cluster's choice, and is fine: the create omits it and the read-back
+	// fills it.
+	if unknownString(cfg.Address) || unknownInt64(cfg.Port) ||
+		unknownString(cfg.Net) || unknownInt64(cfg.TargetPort) || unknownString(cfg.MachineID) {
 		resp.Diagnostics.AddError("Unresolved create value",
-			"address, port, machine_id, net and target_port must be known before the allocate RPC; no port RPC was sent.")
+			"configured address, port, machine_id, net and target_port must be known before the allocate RPC; no port RPC was sent.")
 		return
 	}
 	spec := client.PublicPortSpec{
@@ -195,6 +199,16 @@ func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequ
 	}
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if spec.Target != nil {
+		// An omitted net or target_port plans unknown (Optional+Computed);
+		// the schema defaults are what an omitted configuration means.
+		if plan.Net.IsUnknown() {
+			spec.Target.Net = "net0"
+		}
+		if plan.TargetPort.IsUnknown() {
+			spec.Target.Port = 80
+		}
 	}
 	if !plan.Port.IsNull() && !plan.Port.IsUnknown() {
 		spec.Port = uint32(plan.Port.ValueInt64())

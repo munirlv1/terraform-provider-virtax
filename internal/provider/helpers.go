@@ -82,6 +82,8 @@ func unknownString(v types.String) bool { return v.IsUnknown() }
 
 func unknownInt64(v types.Int64) bool { return v.IsUnknown() }
 
+func unknownList(v types.List) bool { return v.IsUnknown() }
+
 func unknownBool(v types.Bool) bool { return v.IsUnknown() }
 
 func optionalString(v string) types.String {

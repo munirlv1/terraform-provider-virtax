@@ -583,37 +583,53 @@ func sshKeyState(ctx context.Context, k *client.SSHKey, publicKey types.String, 
 }
 
 func (r *sshKeyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan sshKeyModel
+	var plan, cfg sshKeyModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.authorize(ctx, plan, &resp.Diagnostics, &resp.State, false)
+	r.authorize(ctx, plan, cfg, &resp.Diagnostics, &resp.State, false)
 }
 
 // authorize authorizes the key. Update may re-adopt the key it already owns
 // when the cluster reports it; Create refuses that case so a replacement
-// cannot adopt its predecessor's key and have destroy revoke it.
-func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags *diag.Diagnostics, state *tfsdk.State, allowAdopt bool) {
+// cannot adopt its predecessor's key and have destroy revoke it. The config
+// rides along because an unknown an omitted optional+computed attribute plans
+// is the cluster's choice, while an unknown the configuration names is a
+// value Terraform has not resolved — only the config tells the two apart.
+func (r *sshKeyResource) authorize(ctx context.Context, plan, cfg sshKeyModel, diags *diag.Diagnostics, state *tfsdk.State, allowAdopt bool) {
 	gateway, key := plan.GatewayID.ValueString(), strings.TrimSpace(plan.PublicKey.ValueString())
-	users := listStrings(ctx, plan.Users, diags)
-	if diags.HasError() {
-		// Never send an authorize with a users list that failed to convert:
-		// an empty users list means "any user" to the cluster.
-		return
-	}
-	if unknownString(plan.PublicKey) || unknownString(plan.GatewayID) || plan.Name.IsUnknown() {
+	// Values the CONFIGURATION names but Terraform has not resolved must
+	// never reach the authorize RPC, and the guards must run before any
+	// conversion: an unknown configured name would authorize a nameless key,
+	// and an unknown configured users list would authorize the key for ANY
+	// user — a grant the configuration never asked for. An unknown an
+	// OMITTED optional+computed attribute plans is the cluster's
+	// "any user"/no-name, and is fine: users is sent as empty and the name
+	// omitted.
+	if unknownString(plan.PublicKey) || unknownString(plan.GatewayID) || unknownString(cfg.Name) {
 		diags.AddError("Authorize SSH key failed",
 			"gateway_id, public_key and name must be known before the authorize RPC; no key was sent.")
 		return
 	}
-	if plan.Users.IsUnknown() {
-		// An unknown users list is not an omitted one: sending it as empty
-		// would authorize the key for ANY user, a grant the configuration
-		// never asked for. Refuse until Terraform resolves it.
+	if unknownList(cfg.Users) {
+		// A configured but unresolved users list is not an omitted one:
+		// sending it as empty would authorize the key for ANY user, a grant
+		// the configuration never asked for. Refuse until Terraform resolves
+		// it.
 		diags.AddError("Authorize SSH key failed",
 			"users must be known before the authorize RPC; an empty or unresolved list would "+
 				"authorize the key for any user, so no key was sent.")
+		return
+	}
+	// The config resolves the users the configuration named; an omitted
+	// users stays whatever the plan holds (null, or the unknown the cluster's
+	// any-user planning produced) and converts to empty below.
+	users := listStrings(ctx, cfg.Users, diags)
+	if diags.HasError() {
+		// Never send an authorize with a users list that failed to convert:
+		// an empty users list means "any user" to the cluster.
 		return
 	}
 	if strings.TrimSpace(gateway) == "" || key == "" {
@@ -775,12 +791,13 @@ func (r *sshKeyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	// A key is what the cluster stores, users and name included: the only
 	// in-place change is adoption of the cluster's key again, and every other
 	// change replaces the resource.
-	var plan sshKeyModel
+	var plan, cfg sshKeyModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.authorize(ctx, plan, &resp.Diagnostics, &resp.State, true)
+	r.authorize(ctx, plan, cfg, &resp.Diagnostics, &resp.State, true)
 }
 
 func (r *sshKeyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

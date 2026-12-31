@@ -657,7 +657,7 @@ func secretEdgeRunSSHAuthorize(t *testing.T, r *sshKeyResource, plan sshKeyModel
 		t.Fatalf("plan: %v", diags)
 	}
 	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: planned.Raw}}
-	r.authorize(ctx, plan, &resp.Diagnostics, &resp.State, allowAdopt)
+	r.authorize(ctx, plan, plan, &resp.Diagnostics, &resp.State, allowAdopt)
 	return resp
 }
 
