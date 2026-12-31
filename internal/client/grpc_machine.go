@@ -108,23 +108,39 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 				extraBlocks = append(extraBlocks, block.GetName())
 			}
 		}
-		// Network, egress and address all come from the same device: the
-		// first net device. Taking the address from a different device than
-		// the network would pair a network with another device's IP.
-		for _, dev := range shape.GetDevices() {
-			if net := dev.GetNet(); net != nil {
-				if m.NetworkID == "" && m.Egress == nil && m.NetAddress == "" {
-					m.NetworkID = net.GetNetwork()
-					egress, err := egressFromProto(net.GetEgress(), net.GetName())
-					if err != nil {
-						return nil, err
-					}
-					m.Egress = egress
-					m.NetAddress = net.GetAddress()
-					continue
-				}
-				extraNets = append(extraNets, net.GetName())
+		// Network, egress and address all come from the machine's MAIN net
+		// device, and its name travels back on the Machine so an egress
+		// update targets the device this read modeled. The main device is
+		// the one NAMED net0 — the name this provider's create gives — not
+		// merely the first in iteration order: a machine whose device order
+		// disagrees with its names would otherwise be read from one device
+		// and written to another. A machine without a net0 keeps the first
+		// net device, the shape older reads modeled; every other net device
+		// is extra, warned about by readers.
+		main := -1
+		for i, dev := range shape.GetDevices() {
+			if net := dev.GetNet(); net != nil && net.GetName() == "net0" {
+				main = i
+				break
 			}
+		}
+		for i, dev := range shape.GetDevices() {
+			net := dev.GetNet()
+			if net == nil {
+				continue
+			}
+			if i == main || (main < 0 && m.NetworkID == "" && m.Egress == nil && m.NetAddress == "") {
+				m.NetName = net.GetName()
+				m.NetworkID = net.GetNetwork()
+				egress, err := egressFromProto(net.GetEgress(), net.GetName())
+				if err != nil {
+					return nil, err
+				}
+				m.Egress = egress
+				m.NetAddress = net.GetAddress()
+				continue
+			}
+			extraNets = append(extraNets, net.GetName())
 		}
 		m.ExtraBlocks, m.ExtraNets = extraBlocks, extraNets
 	}

@@ -1777,6 +1777,21 @@ func egressNarrows(before, after client.Egress) bool {
 	if beforeAll {
 		return true
 	}
+	// Everything=false with no rules is the deny-all policy, not the empty
+	// one: nothing gets out under it. Read through the loop below it would
+	// name no blocks and every packet would fall to the implicit let-out —
+	// a rules-to-deny-all move would plan as no narrowing and the machine
+	// could be started, resumed or woken with the old, wider policy still
+	// on it. The other direction (deny-all to anything) is a widening:
+	// nothing was getting out, so no policy permits less.
+	beforeDenyAll := before.Everything != nil && !*before.Everything
+	afterDenyAll := after.Everything != nil && !*after.Everything
+	if afterDenyAll {
+		return !beforeDenyAll
+	}
+	if beforeDenyAll {
+		return false
+	}
 	// The traffic question per named block: does this policy let a packet
 	// to the block out? First match wins; no match defers to the implicit
 	// default (let out). Ports are folded into the protocol key: a port
@@ -1807,6 +1822,20 @@ func egressNarrows(before, after client.Egress) bool {
 		}
 	}
 	return false
+}
+
+// machineNetName is the name of the net device the machine's read modeled —
+// the device its NetworkID, address and egress policy came from. Every
+// machine this provider makes names its net device net0, and the read falls
+// back to the first device when none does, so the empty string only means a
+// machine with no net device at all (no egress to set on it either); "net0"
+// is kept as the request's name for that shape, matching the provider's own
+// create.
+func machineNetName(m *client.Machine) string {
+	if m.NetName != "" {
+		return m.NetName
+	}
+	return "net0"
 }
 
 // blockAllows reports whether a packet to the block gets out under the
@@ -1951,7 +1980,7 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 	if change != "" && change != "stop" && m.Egress != nil {
 		narrowing := egressNarrows(*m.Egress, *egress)
 		if narrowing && egressChanged(plan, m) {
-			next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
+			next, egressErr := r.client.SetMachineEgress(ctx, id, machineNetName(m), egress)
 			if next != nil {
 				m = next
 				egress = nil // already confirmed
@@ -2046,7 +2075,7 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 	if egress != nil && egressChanged(plan, m) {
-		next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
+		next, egressErr := r.client.SetMachineEgress(ctx, id, machineNetName(m), egress)
 		if next != nil {
 			m = next
 		}

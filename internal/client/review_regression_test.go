@@ -475,6 +475,68 @@ func TestToMachineUsesOnlyFirstNetDevice(t *testing.T) {
 	if m.Egress == nil || m.Egress.Everything == nil || *m.Egress.Everything || len(m.Egress.Rules) != 0 {
 		t.Errorf("Egress = %+v, want only first device's everything=false", m.Egress)
 	}
+	if m.NetName != "net0" {
+		t.Errorf("NetName = %q, want net0", m.NetName)
+	}
+}
+
+// The main net device is the one NAMED net0, not merely the first in
+// iteration order: a machine whose device order disagrees with its names
+// (here net1 first) must be read from net0 — and the name must travel back,
+// so an egress update targets the device the read modeled rather than
+// whichever device iterates first.
+func TestToMachinePicksNet0ByNameOverIterationOrder(t *testing.T) {
+	firstAddress, secondAddress := "10.0.0.9", "10.0.0.2"
+	firstEverything, secondEverything := true, false
+	m, err := toMachine(&clusterpb.Placed{Shape: &machinepb.Shape{Devices: []*machinepb.Device{
+		{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
+			Name: "net1", Network: "net-second", Address: &firstAddress,
+			Egress: &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: firstEverything}},
+		}}},
+		{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
+			Name: "net0", Network: "net-first", Address: &secondAddress,
+			Egress: &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: secondEverything}},
+		}}},
+	}}})
+	if err != nil {
+		t.Fatalf("toMachine: %v", err)
+	}
+	if m.NetworkID != "net-first" {
+		t.Errorf("NetworkID = %q, want the net0 device's net-first, not the first-iterating net1's net-second", m.NetworkID)
+	}
+	if m.NetAddress != "10.0.0.2" {
+		t.Errorf("NetAddress = %q, want the net0 device's 10.0.0.2", m.NetAddress)
+	}
+	if m.Egress == nil || m.Egress.Everything == nil || *m.Egress.Everything {
+		t.Errorf("Egress = %+v, want the net0 device's everything=false", m.Egress)
+	}
+	if m.NetName != "net0" {
+		t.Errorf("NetName = %q, want net0", m.NetName)
+	}
+	if len(m.ExtraNets) != 1 || m.ExtraNets[0] != "net1" {
+		t.Errorf("ExtraNets = %v, want [net1]", m.ExtraNets)
+	}
+}
+
+// A machine with no net0 device keeps the first net device — the shape older
+// reads modeled — and its name still travels back.
+func TestToMachineWithoutNet0KeepsFirstDevice(t *testing.T) {
+	onlyEverything := true
+	m, err := toMachine(&clusterpb.Placed{Shape: &machinepb.Shape{Devices: []*machinepb.Device{
+		{Kind: &machinepb.Device_Net{Net: &machinepb.NetDevice{
+			Name: "eth0", Network: "net-eth", Address: nil,
+			Egress: &machinepb.Egress{Egress: &machinepb.Egress_Everything{Everything: onlyEverything}},
+		}}},
+	}}})
+	if err != nil {
+		t.Fatalf("toMachine: %v", err)
+	}
+	if m.NetworkID != "net-eth" || m.NetName != "eth0" {
+		t.Errorf("NetworkID/NetName = %q/%q, want net-eth/eth0", m.NetworkID, m.NetName)
+	}
+	if len(m.ExtraNets) != 0 {
+		t.Errorf("ExtraNets = %v, want none", m.ExtraNets)
+	}
 }
 
 func TestWaitMachinePhaseCalledOffReturnsLastKnownWithoutPolling(t *testing.T) {

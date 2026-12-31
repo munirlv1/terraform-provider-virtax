@@ -242,6 +242,66 @@ func (r *provenChangeResource) Configure(_ context.Context, req resource.Configu
 	r.client = clientOf(req.ProviderData, &resp.Diagnostics)
 }
 
+// ModifyPlan refuses an approve combined with a replacement at plan time.
+// The proof-deciding attributes (machine_id, task, agent_command, check) all
+// carry RequiresReplace, so a plan that changes one of them destroys the
+// resource and creates it again — and the CREATE half refuses an approve
+// (nothing is proven yet, there is no proof_id to match). Without this check
+// the refusal surfaced only at apply, as the create of the replacement, with
+// the destroy already confirmed: the destroy removes the production marker,
+// the rollback point and the proof record, and the operator asked for none
+// of that — the apply they thought would promote destroys the proof instead.
+// Refusing here fails the plan while everything still stands.
+//
+// An approve that CHANGES (including cleared, null) alongside a replacement
+// is refused too: the replacement's create would refuse any approve, and the
+// apply's destroy would run first. Only a replacement whose approve is
+// unchanged from state (or absent) plans.
+func (r *provenChangeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if resp.Diagnostics.HasError() || req.Plan.Raw.IsNull() {
+		// Destroy (null plan): the destroy path owns its own story.
+		return
+	}
+	if req.State.Raw.IsNull() {
+		// Create: the create's own refusal (approve cannot be set on
+		// create) covers this, at apply, before any mutation. There is
+		// nothing to destroy on a create, so plan-time is fine to leave it.
+		return
+	}
+	var plan, state provenChangeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The same replace decisions the schema's plan modifiers make, read from
+	// the plan and state in hand: any difference in a proof-deciding
+	// attribute replaces.
+	replacing := !plan.MachineID.Equal(state.MachineID) ||
+		!plan.Task.Equal(state.Task) ||
+		!plan.AgentCommand.Equal(state.AgentCommand) ||
+		!plan.Check.Equal(state.Check)
+	if !replacing {
+		return
+	}
+	// The plan's approve is what the configuration names: the attribute has
+	// no Computed side and no UseStateForUnknown, so the plan carries the
+	// config's value verbatim — including the null an omitted approve
+	// plans. Anything other than the state's exact value would ride into
+	// the replacement's create and be refused there, after the destroy.
+	approving := !plan.Approve.IsNull() && plan.Approve.ValueString() != ""
+	sameApprove := plan.Approve.Equal(state.Approve)
+	if approving || !sameApprove {
+		resp.Diagnostics.AddError("Approve cannot ride a replacement",
+			"this plan replaces the resource (machine_id, task, agent_command or check changed), and a replacement's "+
+				"create refuses an approve: nothing is proven yet, there is no proof_id to match. The destroy half of "+
+				"the replacement would run first and remove the production marker, the rollback point and the proof "+
+				"record — none of which this apply was asked to touch. Approve only after the replacement has applied "+
+				"and reported status proven, or split this plan: keep the approve out of it and re-add it on the next "+
+				"apply.")
+	}
+}
+
 // provenPrivate is the resource's cleanup record, kept in the state's
 // leftover_* sets: the ids of the helper machines, disks and points a
 // failed removal left behind, retried by the next apply or destroy. Only

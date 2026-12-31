@@ -107,10 +107,16 @@ type Machine struct {
 	FromPoint   string
 	Waiting     string // why it is not running yet, when the cluster says
 	NetAddress  string // address of the first net device, when assigned
-	BootDiskID  string // disk of the first block device (boot disk)
-	NetworkID   string // network of the first net device, when attached
-	Egress      *Egress
-	Inside      *Inside
+	// NetName is the name of the net device the fields above describe —
+	// "net0" on every machine this provider makes (the name is also the
+	// fallback when no device carries it). SetMachineEgress targets this
+	// device by name, so an egress update lands on the one the read
+	// modeled, not on whichever device iterates first.
+	NetName    string // the main net device's name, "" when there is none
+	BootDiskID string // disk of the first block device (boot disk)
+	NetworkID  string // network of the first net device, when attached
+	Egress     *Egress
+	Inside     *Inside
 	// ExtraBlocks names the block devices besides the boot disk's (by
 	// device name), ExtraNets the net devices besides the first one. The
 	// provider manages the boot disk and the first net device only; a

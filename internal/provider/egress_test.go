@@ -503,6 +503,88 @@ func TestEgressNarrowsDenySemantics(t *testing.T) {
 			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8"), rule("deny", "172.16.0.0/12")}},
 			want:   true, // the block was let out unmatched before; the new set denies it
 		},
+		{
+			name:   "rules to deny-all narrows",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Everything: all(false)},
+			// The deny-all policy names no blocks, so without this case the
+			// loop below would read every packet as unmatched and let out:
+			// a machine could be started with the old, wider policy.
+			want: true,
+		},
+		{
+			name:   "deny-all to anything widens",
+			before: client.Egress{Everything: all(false)},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.0.0.0/8")}},
+			want:   false, // nothing was getting out; no policy permits less
+		},
+		{
+			name:   "deny-all to deny-all is not a narrowing",
+			before: client.Egress{Everything: all(false)},
+			after:  client.Egress{Everything: all(false)},
+			want:   false,
+		},
+		{
+			name:   "allow-all to deny-all narrows",
+			before: client.Egress{Everything: all(true)},
+			after:  client.Egress{Everything: all(false)},
+			want:   true,
+		},
+		{
+			name:   "a wider block replaced by a subnet is not a narrowing by exact match",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("allow", "10.1.0.0/16")}},
+			// Block matching is the exact string: the two rules are
+			// different blocks. The new set still PERMITS the /16 (its
+			// first match is an allow), so under the per-block question
+			// this is not a narrowing — the subnet IS reachable in both,
+			// and the traffic between /8 and /16 was never named by the
+			// first policy either (unmatched = let out in BOTH sets, so
+			// nothing is taken away). A CIDR-aware comparison would answer
+			// the same: 10.1/16 ⊂ 10/8 was reachable before and stays
+			// reachable; 10.2.x was unmatched-let-out before and is
+			// unmatched-let-out after (the /16 rule does not match it).
+			want: false,
+		},
+		{
+			name:   "a deny in front of the wider allow narrows its block",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{rule("deny", "10.1.0.0/16"), rule("allow", "10.0.0.0/8")}},
+			// The /16 is a block only the new set names, and its first
+			// match is the deny: it went from unmatched-let-out to denied,
+			// which is a narrowing. The /8's first match is still its own
+			// allow, so that block's question answers no change.
+			want: true,
+		},
+		{
+			name:   "same action different protocol on one block narrows",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{{Action: "allow", To: "10.0.0.0/8", Protocol: "tcp"}}},
+			// blockAllows answers for the WHOLE block, protocol-blind: the
+			// whole block reads as allowed in both, so this plans as no
+			// narrowing by design — the doc comment says so, and the rules
+			// RPC re-lands the policy before any start anyway. The
+			// protocol cut is NOT the narrowing signal here.
+			want: false,
+		},
+		{
+			name:   "a deny on a specific protocol narrows its block",
+			before: client.Egress{Rules: []client.EgressRule{rule("allow", "10.0.0.0/8")}},
+			after:  client.Egress{Rules: []client.EgressRule{{Action: "deny", To: "10.0.0.0/8", Protocol: "udp"}}},
+			// The block's first match in the new set is the deny: the
+			// whole block reads as denied — conservative, but it IS a
+			// narrowing (udp to the block is gone).
+			want: true,
+		},
+		{
+			name:   "a port-tightened allow is not a narrowing",
+			before: client.Egress{Rules: []client.EgressRule{{Action: "allow", To: "10.0.0.0/8"}}},
+			after:  client.Egress{Rules: []client.EgressRule{{Action: "allow", To: "10.0.0.0/8", Ports: []client.PortOrRange{{Port: 443}}}}},
+			// blockAllows folds ports in conservatively: the block reads
+			// allowed in both. The doc comment names this exact case — the
+			// port cut lands via the rules RPC before any start.
+			want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -251,6 +251,7 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	described := cfg.toClient(ctx, &resp.Diagnostics)
 	from := listStrings(ctx, plan.From, &resp.Diagnostics)
+	stateFrom := listStrings(ctx, state.From, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -269,57 +270,124 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 		resp.Diagnostics.AddError("Update public port failed", err.Error())
 		return
 	}
-	// Narrow the allow-list before re-pointing: once the port routes to the
-	// new machine, the old (possibly wider) list must not still decide who
-	// reaches it. A widening goes through the same order — it cannot open the
-	// old target, the re-point has not happened yet.
+	// Order the allow-list change against the re-point. The list fronts
+	// whichever target the port routes to at the moment, so the direction of
+	// the change decides the sequence:
 	//
-	// The trigger compares the PLAN with prior state. `from` is Optional
-	// without Computed and without UseStateForUnknown, so a configuration
-	// that omits from plans a NULL list while the state holds the old one —
-	// and that null IS the decision: the attribute's unset shape is the
-	// empty list, and on the cluster (verified against build d1c2a2fb,
-	// rules 16) an omitted wrapper, an explicit empty wrapper and an empty
-	// list all read as "everyone may reach this port". AllowPort always
-	// sends the wrapper, so the clear travels as the empty list, exactly
-	// what the read-back of an allowed port reports (a read of from=[]
-	// lands as null in state too). Skipping the null here instead —
-	// treating an omitted configuration as "no decision" — left a port
-	// whose state held a narrowed list with a permanent plan diff: the
-	// configuration omitted the attribute, the state held [cidr], the
-	// trigger stayed quiet, and the diff only went away by naming the list
-	// again. A null over an already-empty state compares equal and fires
-	// nothing; an explicitly empty or changed plan list fires as before.
-	if !plan.From.Equal(state.From) {
+	//   - A NARROWING (the plan permits less: a list over an empty or unset
+	//     state list, or a plan list that drops blocks the state kept) must
+	//     land BEFORE the re-point, while the port still routes to the old
+	//     machine. Applied after, the old (wider) list would front the new
+	//     target for the window between the RPCs: the traffic the plan
+	//     takes away reaches the machine the port is being moved to.
+	//   - A WIDENING (the plan permits more: the clear back to everyone —
+	//     a null or empty plan list is the unset shape, and the unset shape
+	//     is everyone — or a plan list that keeps every block the state
+	//     holds and adds some) must land AFTER the re-point. Applied
+	//     before, the widened list would front the OLD target for the
+	//     window: new blocks granted on the machine the plan is moving
+	//     away from. The pre-REVIEW100 order applied every from change
+	//     first, so the REVIEW99 clear (null over a set list) widened the
+	//     OLD machine's reach for that window despite the comment of the
+	//     day claiming a widening "cannot open the old target".
+	//   - A change that both drops and adds blocks is mixed, and one allow
+	//     call cannot make it safe both ways: the API reads an EMPTY list
+	//     as everyone, so an intermediate intersection list cannot be sent
+	//     when the blocks do not overlap. It follows the narrowing rule —
+	//     allow first, narrow before you connect — trading a window where
+	//     the plan's new blocks reach the old machine for one where its
+	//     removed blocks reach the new one.
+	//
+	// A detach is a target change whose post-state routes nowhere: the same
+	// rule puts a widening's detach first (the old list governing until the
+	// route drops is the state quo) and a narrowing's allow first (the list
+	// tightens while the route still stands).
+	//
+	// The trigger still compares the PLAN with prior state. `from` is
+	// Optional without Computed and without UseStateForUnknown, so a
+	// configuration that omits from plans a NULL list while the state holds
+	// the old one — and that null IS the decision: on the cluster (verified
+	// against build d1c2a2fb, rules 16) an omitted wrapper, an explicit
+	// empty wrapper and an empty list all read as "everyone may reach this
+	// port", with AllowPort always sending the wrapper, so the clear
+	// travels as the empty list. Skipping the null instead — treating an
+	// omitted configuration as "no decision" — left a port whose state held
+	// a narrowed list with a permanent plan diff no apply could clear. A
+	// null over an already-empty state compares equal and fires nothing.
+	fromChanged := !plan.From.Equal(state.From)
+	targetChanged := !plan.MachineID.Equal(state.MachineID) ||
+		plan.Net.ValueString() != state.Net.ValueString() ||
+		plan.TargetPort.ValueInt64() != state.TargetPort.ValueInt64()
+	widening := allowListWidens(plan.From, state.From, from, stateFrom)
+	// allowFirst: a from change alone, or one riding a target change that is
+	// not a pure widening. Otherwise the allow runs after the re-point.
+	allowFirst := fromChanged && (!targetChanged || !widening)
+	allow := func() bool {
 		next, allowErr := r.client.AllowPort(ctx, id, from)
 		if next != nil {
 			p = next
 		}
 		if allowErr != nil {
-			// Keep the confirmed metadata; the last remote object still
-			// reports the route, while prior state supplies values the API
-			// omits.
+			// Keep the last confirmed remote object in state; prior state
+			// supplies values the API omits. The retry re-plans the allow:
+			// its trigger compares the plan with what the state still holds.
 			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
 			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
-			return
+			return false
 		}
+		return true
 	}
-	if !plan.MachineID.Equal(state.MachineID) ||
-		plan.Net.ValueString() != state.Net.ValueString() ||
-		plan.TargetPort.ValueInt64() != state.TargetPort.ValueInt64() {
+	point := func() bool {
 		next, routeErr := r.client.PointPort(ctx, id, portTargetFromModel(plan))
 		if next != nil {
 			p = next
 		}
 		if routeErr != nil {
-			// Metadata and the allow-list were updated, but the new route was
-			// not confirmed.
+			// The allow that ran before this (a narrowing) is confirmed and
+			// stays; the state keeps the last confirmed object either way.
 			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
 			resp.Diagnostics.AddError("Route public port failed", routeErr.Error())
-			return
+			return false
 		}
+		return true
+	}
+	if allowFirst && !allow() {
+		return
+	}
+	if targetChanged && !point() {
+		return
+	}
+	if fromChanged && !allowFirst && !allow() {
+		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &plan))...)
+}
+
+// allowListWidens reports whether the planned from list permits MORE than the
+// state's: the clear back to everyone (a null or empty plan list over a set
+// state — the unset shape is everyone) or a plan list that keeps every block
+// the state holds. Everything else a from change can be — a list over an
+// unset state (everyone to a list), dropped blocks, or a mixed set — orders
+// like a narrowing.
+func allowListWidens(planFrom, stateFrom types.List, plan, state []string) bool {
+	planSet := !planFrom.IsNull() && !planFrom.IsUnknown() && len(planFrom.Elements()) > 0
+	stateSet := !stateFrom.IsNull() && !stateFrom.IsUnknown() && len(stateFrom.Elements()) > 0
+	switch {
+	case !planSet && !stateSet:
+		return false
+	case !planSet:
+		return true // the clear: everyone again
+	case !stateSet:
+		return false // everyone to a list: a narrowing
+	}
+	kept := make(map[string]struct{}, len(state))
+	for _, s := range state {
+		kept[s] = struct{}{}
+	}
+	for _, p := range plan {
+		delete(kept, p)
+	}
+	return len(kept) == 0 // every state block kept (and maybe more): a widening
 }
 
 func (r *publicPortResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

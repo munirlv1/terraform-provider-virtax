@@ -894,6 +894,28 @@ EOF
 "$TF" apply -auto-approve -no-color >/dev/null
 [ "$("$VX" port get "$PORT" --json | jq -r '.to')" = "null" ]
 plan_clean
+# The detached port survives the state rm + import cycle too: the import
+# reads a port that was attached and detached since — its state carries the
+# targetless shape (machine_id null, net and target_port seeded from the
+# schema defaults) while the configuration names the explicit empty
+# machine_id and from. One in-place update writes those empties to state;
+# the plan must not replace the port for them (the same acceptance the
+# explicit-empties imports make), and the plan is clean after the write.
+forget port "$PORT"
+"$TF" state rm virtax_public_port.p >/dev/null
+"$TF" import -no-color virtax_public_port.p "$PORT" >/dev/null
+forgot port "$PORT"
+if ! "$TF" plan -no-color >detached-import-plan.txt 2>&1; then
+  cat detached-import-plan.txt >&2
+  exit 1
+fi
+if grep -qE 'must be replaced|forces replacement' detached-import-plan.txt; then
+  echo "importing the detached port plans a replacement:" >&2
+  cat detached-import-plan.txt >&2
+  exit 1
+fi
+"$TF" apply -auto-approve -no-color >/dev/null
+plan_clean
 "$TF" destroy -auto-approve -no-color >/dev/null
 
 echo "== targetless port import keeps the schema defaults =="
