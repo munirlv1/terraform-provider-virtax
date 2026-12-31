@@ -9,8 +9,11 @@
 # acc-*-named objects plus exact IDs saved from unnamed/fixed-name fixtures.
 # Inventory/vx/jq failures also fail the final check.
 # Requires VIRTAX_API and VIRTAX_API_KEY (or ../cluster.env), terraform, vx,
-# jq, openssl, python3 and ssh-keygen, and TF_CLI_CONFIG_FILE pointing at a dev_overrides
-# config for this provider.
+# jq, openssl, python3 and ssh-keygen, and TF_CLI_CONFIG_FILE pointing at a
+# dev_overrides config for this provider. The config check proves the
+# override NAMES this tree's directory and that a binary exists there — it
+# cannot prove the binary is current: rebuild before a run you intend to
+# quote.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,23 +31,63 @@ fi
 : "${VIRTAX_API_KEY:?set VIRTAX_API_KEY to an operator/app API key}"
 : "${TF_CLI_CONFIG_FILE:?set TF_CLI_CONFIG_FILE to a dev_overrides config}"
 
-# The dev_overrides config must point at THIS tree's built provider binary.
+# The dev_overrides config must point at THIS tree's provider directory.
 # Anything else silently runs the scenarios against a different build — or
 # against a released provider, where none of the guarded behaviours hold —
 # and every green check in the log belongs to code this tree did not ship.
-# Both directions are asserted: an unreadable config fails, and a config
-# whose override names another directory fails.
+# The check proves the override NAMES this tree's directory and that a
+# binary exists in it; it cannot prove the binary is up to date with the
+# tree's sources (a stale build passes every check here) — rebuild before a
+# run you intend to quote. Both directions are asserted: an unreadable
+# config fails, and a config whose override names another directory fails.
 accept_tfrc=$TF_CLI_CONFIG_FILE
 if [ ! -r "$accept_tfrc" ]; then
   echo "TF_CLI_CONFIG_FILE $accept_tfrc is not readable; dev_overrides would be ignored" >&2
   exit 1
 fi
 repo_dir=$(cd "$ROOT" && pwd)
-provider_dir=$(sed -n 's/.*dev_overrides.*"munirlv1\/virtax"[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$accept_tfrc")
+# The config may be written in either accepted shape: the one-line override
+# this script always used, or the official block form
+#   provider_installation {
+#     dev_overrides {
+#       "munirlv1/virtax" = "/path/to/tree"
+#     }
+#   }
+# which spans lines. Read the whole file, strip comments, flatten it to one
+# line, and take the value of THIS provider's assignment inside the first
+# dev_overrides block. Pure parameter expansion: a config with no match, or
+# one that would trip a pipefail SIGPIPE, must reach the refusals below
+# with their messages, not kill the script on the way.
+accept_flat=$(tr '\t' ' ' < "$accept_tfrc" | sed -e 's/#.*//' | tr '\n' ' ' | sed -e 's/[[:space:]]\+/ /g')
+provider_dir=''
+case "$accept_flat" in
+  *dev_overrides*)
+    rest=${accept_flat#*dev_overrides} # drop everything before the first block
+    rest=${rest%%\}*}                  # keep what precedes the block's closing brace
+    keyval=${rest#*\"munirlv1/virtax\"*=}
+    if [ "$keyval" != "$rest" ]; then
+      keyval=${keyval#*\"}
+      provider_dir=${keyval%%\"*}
+    fi
+    ;;
+esac
 if [ -z "$provider_dir" ]; then
   echo "TF_CLI_CONFIG_FILE $accept_tfrc names no munirlv1/virtax dev_overrides directory" >&2
   exit 1
 fi
+# A relative directory would resolve against whatever cwd the run started
+# from, not against the tree the config meant; the override must be
+# absolute (or ~/$VAR-relative, expanded below) so the comparison below
+# compares the directories that were meant.
+case "$provider_dir" in
+  /*) ;;
+  '~'*) ;;
+  '$'*) ;;
+  *)
+    echo "TF_CLI_CONFIG_FILE's dev_overrides directory $provider_dir is relative; use an absolute path" >&2
+    exit 1
+    ;;
+esac
 provider_dir=$(printf '%s' "$provider_dir" | sed -e "s|^~|$HOME|" -e "s|^\\\$ROOT|$repo_dir|")
 if [ ! -d "$provider_dir" ]; then
   echo "TF_CLI_CONFIG_FILE's dev_overrides directory $provider_dir does not exist" >&2
