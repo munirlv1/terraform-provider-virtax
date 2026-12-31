@@ -241,7 +241,6 @@ provider_installation {
   dev_overrides {
     "munirlv1/virtax" = "/absolute/path/to/repository"
   }
-  direct {}
 }
 TF
 export TF_CLI_CONFIG_FILE=/tmp/dev.tfrc
@@ -249,8 +248,11 @@ cd examples/demo && terraform apply
 ```
 
 The override value is the directory containing `terraform-provider-virtax`,
-not the executable's path. Replace `/absolute/path/to/repository` above with
-the directory where the build command placed the binary. Other documentation
+not the executable's path. There is no `direct {}` fallback on purpose: even
+under dev_overrides, terraform 1.5.x queries registry.terraform.io for
+`munirlv1/virtax` while writing a lock file (the provider is not published
+there), so a `direct {}` fallback makes every `init` reach the network.
+Other documentation
 uses the same file: point `TF_CLI_CONFIG_FILE` at this one `/tmp/dev.tfrc`
 everywhere (the acceptance suite and `scripts/benchmark.sh` require the
 variable to be set; CI creates its own `dev.tfrc` in the workspace).
@@ -310,13 +312,14 @@ unambiguous, by name), and drift refresh. Registry packaging lives in
 The hackathon included verification work, with the following scope and limits:
 
 - CI runs on pushes to `main` and pull requests: formatting, build, vet, unit
-  tests, lint, govulncheck, the provider binary build, and
-  fmt/init/validate checks for self-contained examples
+  tests, lint, govulncheck, the provider binary build, a protoc drift check,
+  shellcheck over `scripts/*.sh`, and fmt/validate checks for example
+  configurations and per-resource/per-data-source snippets
   ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Those example
-  checks are not guaranteed to be offline: they run with `dev_overrides` for
-  the provider, but the `direct {}` fallback in the override file means
-  `terraform init` may still reach the registry (the ci.yml comment says the
-  same).
+  checks run with `dev_overrides` and no `terraform init` — init is skipped
+  because 1.5.x queries the registry for an unpublished provider even under
+  dev_overrides — so the step needs no network access (the ci.yml comment
+  says the same).
 - The unit suite runs against an in-memory fake of the control API
   ([`internal/provider/fake_cluster_test.go`](internal/provider/fake_cluster_test.go)):
   the same RPCs over plain gRPC on a loopback port, answering out of
@@ -573,7 +576,10 @@ resource "virtax_registry_credential" "ghcr" {
 
 resource "virtax_ssh_key" "deploy" {
   gateway_id = "gtw_..."                           # vx gateway create
-  public_key = file(pathexpand("~/.ssh/id_ed25519.pub"))
+  # Your own public key — the example below is a placeholder: replace it,
+  # or read it from a file with file(pathexpand("~/.ssh/id_ed25519.pub")).
+  # Never paste a PRIVATE key here; the schema refuses private key material.
+  public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFkHtcPEaCWOZkHX3zEbj0s3xE2gy4wHdH5eWhTpamEU my-key"
   users      = ["ubuntu"]
 }
 ```
@@ -782,8 +788,8 @@ Published on the Terraform Registry as
   not sanitize arbitrary server errors or debug logs.
 - **Live scenarios are manual.** CI runs formatting, build, vet, unit tests,
   lint, govulncheck, the provider binary build, and example
-  fmt/init/validate checks on pushes to `main` and pull requests (the init
-  step may still need network access through the `direct {}` fallback); the
+  fmt/validate checks (no `terraform init`, no network needed) on pushes to
+  `main` and pull requests; the
   live-cluster scenarios in
   `scripts/acceptance.sh` run against a cluster you provide, manually.
 - **Unit tests are end-to-end for 5 of the 10 resources.** The in-memory fake
