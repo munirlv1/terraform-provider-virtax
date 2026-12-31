@@ -1,11 +1,31 @@
 # A runnable stack proving one small change end to end — with a TEST AGENT,
 # not a real one. The agent_command below is a deterministic shell script
 # that always writes the same change.sh, so this stack's apply 1 proves
-# without an LLM, without a key, and without the network. Swap agent_command
-# for a real agent that reads its stdin — the task first, then a
-# "--- credentials" marker line, then the keys on their own lines — and set
-# VIRTAX_AGENT_LLM_KEY in the provider's environment to prove a real change;
-# everything else stays the same. Do not move the key into the command line
+# without an LLM, without a key, and without the network. To run a real
+# agent instead, swap agent_command for one that reads its stdin — the task
+# first, then a "--- credentials" marker line, then the keys on their own
+# lines — and set the keys it needs in the provider's environment
+# (VIRTAX_AGENT_LLM_KEY, VIRTAX_AGENT_SSH_KEY; set only what the task
+# needs). Prerequisites a real agent brings, which this stack deliberately
+# does not:
+#
+#   - The agent binary must be inside the machine's image. The provider
+#     installs nothing on the fork; this stack's alpine image holds no
+#     agent, so use an image that carries the agent and everything it
+#     needs.
+#   - The workshop and proof forks have NO network device. The provider
+#     creates them without one on purpose — the exec stream is the only
+#     channel in or out — so an agent that calls a hosted LLM API cannot
+#     reach it from inside a fork. The agent must run entirely inside the
+#     image (a local/offline model, or a plain script), or the proof must
+#     stay with the deterministic test agent below.
+#   - Do not hand the agent an SSH key it does not need: an unset
+#     VIRTAX_AGENT_SSH_KEY simply omits the key line from the agent's
+#     stdin. The agent already has root on the fork through the exec
+#     stream; a task that changes files inside the fork needs no SSH key
+#     at all.
+#
+# Everything else stays the same. Do not move a key into the command line
 # or the prompt: it would be visible to `ps` and any command logging.
 #
 # The target is a tiny OCI machine (256 MiB) whose only job is to hold a

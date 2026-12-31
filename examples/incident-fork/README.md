@@ -37,6 +37,13 @@ the exposure (the outsider port) a managed, detachable resource.
 Prerequisites are the main README's: a reachable cluster, `VIRTAX_API` /
 `VIRTAX_API_KEY`, and Terraform 1.5+.
 
+**Isolation is not provided by this stack.** The analysis fork joins the
+affected machine's own network and inherits its reach; a captured compromise
+restarts with the fork. For a hostile capture, re-point the fork's
+`network_id` at its own `virtax_network` and declare `egress_rules` (allow
+what the analysis needs, ahead of a closing deny of `0.0.0.0/0`) before
+booting it — the main.tf comment on the fork spells that out.
+
 `terraform init` is not needed with `dev_overrides`, which is how the main
 README sets up a local build; with a registry-installed provider, run
 `terraform init` first (the command block below assumes it has run).
@@ -95,9 +102,11 @@ terraform apply
 ```
 
 The data source's read (re-plan to refresh it) confirms where the port now
-points: `machine_id` null while detached. Re-pointing at the analysis fork
-(`machine_id = virtax_machine.analysis.id`) moves the outsider port to the
-fork instead — useful when the finding needs to be reproduced from outside.
+points: `machine_id` null while detached. Do not re-point the exposure at
+the analysis fork: a fork of a compromised machine holds the compromise,
+and the main.tf comment on the port explains what to do instead when
+something on the fork must answer from outside (its own port, on the
+fork's own network).
 
 ## Limits
 

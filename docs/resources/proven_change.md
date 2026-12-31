@@ -49,6 +49,28 @@ credentials are redacted from the quote. No credential enters the state, and
 no agent output beyond the change script — the verify note only ever sits
 inside a failure message.
 
+### What the agent's environment really is
+
+Setting an agent up to run for real needs these prerequisites, which the
+deterministic test agent in `examples/proven-change` deliberately does not
+have:
+
+- **The agent binary must be inside the machine's image.** The provider
+  runs `agent_command` on the workshop fork through `sh -c` and installs
+  nothing: an image without the agent (and everything the agent needs
+  locally) fails at the agent step.
+- **The helper forks have no network device.** The provider creates them
+  without one on purpose — the exec stream is the only channel in or out,
+  and that is what keeps a fork's network reach at nothing while it
+  exists. An agent that calls a hosted LLM API cannot reach it from
+  inside a fork: the agent must run entirely inside the image (a local
+  model, or a plain script), or the task cannot be proven this way.
+- **Set only the keys the task needs.** An unset `VIRTAX_AGENT_SSH_KEY`
+  simply omits the key line from the agent's stdin. The agent already
+  has root on the fork through the exec stream; a change that edits
+  files inside the fork needs no SSH key, and handing one over anyway
+  widens what a manipulated agent can reach for nothing.
+
 Every change to this resource other than `approve` — and to `name`,
 `labels` and `tags` — replaces it: the proof is tied to the exact task,
 agent command and check it ran under. An `approve` that does not name the

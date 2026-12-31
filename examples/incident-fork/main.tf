@@ -89,7 +89,8 @@ resource "virtax_disk" "analysis_boot" {
 # The analysis machine: a fork of the evidence point. It carries on exactly
 # where the captured machine was — same processes, same memory, same disk
 # contents — so the incident can be examined without changing the evidence.
-# Isolation is yours to add: the fork shares the affected machine's network
+# Isolation is yours to add: this stack puts the fork on the affected
+# machine's own network, so the fork shares the affected machine's network
 # by default, and a captured compromise restarts with the fork. For a
 # hostile capture, put the fork on its own network (its own virtax_network)
 # and declare egress_rules: allow rules for what the analysis needs, ahead

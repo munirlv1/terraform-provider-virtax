@@ -33,6 +33,14 @@ rehearsal — capture, copy, fork — declarative and repeatable.
 Prerequisites are the main README's: a reachable cluster, `VIRTAX_API` /
 `VIRTAX_API_KEY`, and Terraform 1.5+.
 
+**Isolation is not provided by this stack.** The dry-run fork joins the app
+machine's own network — that is what makes the rehearsal real (real
+requests, real services). If the migration steps must not reach production
+services while rehearsing, re-point the fork's `network_id` at its own
+`virtax_network` and declare `egress_rules` (allow what the rehearsal
+needs, ahead of a closing deny of `0.0.0.0/0`) before booting it — the
+main.tf comment on the fork spells that out.
+
 `terraform init` is not needed with `dev_overrides`, which is how the main
 README sets up a local build; with a registry-installed provider, run
 `terraform init` first (the command block below assumes it has run).

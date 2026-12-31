@@ -50,7 +50,8 @@ resource "virtax_disk" "dry_run_boot" {
 # The dry-run machine: a fork of the point. It carries on where the captured
 # machine was — same image, same captured memory — under a different name and
 # address, so migration steps can be rehearsed on it without touching the app
-# machine. The fork sits on the same network as the app machine; that is the
+# machine. This stack puts the fork on the same network as the app
+# machine; that is the
 # point of a dry run (real requests, real services). If the migration steps
 # must not reach production services while rehearsing, give the fork its own
 # network and egress_rules — allow rules for what the rehearsal needs, ahead

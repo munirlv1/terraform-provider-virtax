@@ -101,7 +101,15 @@ The runnable stack behind this example,
 [`examples/proven-change`](examples/proven-change), proves without an LLM, a
 key, or the network by using a deterministic TEST AGENT; swap its
 `agent_command` for a real one that reads the task and credentials from
-stdin, and nothing else changes. The full reference is
+stdin, and nothing else changes — but a real agent brings prerequisites the
+test agent does not: the agent binary must be inside the machine's image
+(the provider installs nothing), and the helper forks have **no network
+device**, so an agent that needs a hosted LLM API cannot reach one from
+inside a fork — it must run entirely in the image, or stay the test agent.
+The SSH key is optional: set `VIRTAX_AGENT_SSH_KEY` only for a task that
+needs one; an unset key is simply omitted from the agent's stdin, and the
+agent already has root on the fork through the exec stream. The full
+reference is
 [`docs/resources/proven_change.md`](docs/resources/proven_change.md).
 
 ### What this honestly is
