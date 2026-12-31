@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"google.golang.org/grpc"
 
@@ -75,11 +76,25 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 		t.Errorf("diags = %s, want no old-build warning at the warning threshold", diags)
 	}
 
-	// An older build warns.
+	// An older build warns. The warning names the verified build (0.1.29) —
+	// the claim of the live runs — and says the threshold is only the
+	// warning's, so the message itself never reads 0.1.26 as verified.
 	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.20", 14, false))
 	diags, _ = configureProvider(t, map[string]any{})
 	if !hasWarning(diags, "older than what this provider is verified against") {
 		t.Fatalf("diags = %s, want the old-build warning", diags)
+	}
+	old := warningOf(diags, "older than what this provider is verified against")
+	for _, want := range []string{"0.1.20", "verified against 0.1.29"} {
+		if !strings.Contains(old, want) {
+			t.Errorf("old-build warning = %q, want it to name %s", old, want)
+		}
+	}
+	if strings.Contains(old, "verified against 0.1.26") {
+		t.Errorf("old-build warning = %q: 0.1.26 is the threshold, not a verified build", old)
+	}
+	if !strings.Contains(old, "verified or not") {
+		t.Errorf("old-build warning = %q, want it to say the threshold is not a verification claim", old)
 	}
 
 	// A raise in progress warns.
@@ -98,6 +113,43 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 	}
 	if !hasWarning(diags, "Cluster version unavailable") {
 		t.Fatalf("diags = %s, want the Cluster version unavailable warning", diags)
+	}
+}
+
+// warningOf returns the full summary+detail text of the warning whose
+// summary contains needle ("" when absent).
+func warningOf(diags *diag.Diagnostics, needle string) string {
+	for _, d := range diags.Warnings() {
+		if strings.Contains(d.Summary(), needle) {
+			return d.Summary() + ": " + d.Detail()
+		}
+	}
+	return ""
+}
+
+// The build comparison is numeric per component, not byte-wise: a
+// string comparison would pass "0.1.9" > "0.1.26" as newer and warn on
+// nothing. 0.1.9 is below the 0.1.26 threshold and must warn; builds at and
+// above the threshold stay silent.
+func TestClusterBuildOlderComparesSemver(t *testing.T) {
+	for _, tc := range []struct {
+		build string
+		want  bool
+	}{
+		{"0.1.9", true},     // the string case: "0.1.9" > "0.1.26" byte-wise
+		{"0.1.25", true},    // just below
+		{"0.1.26", false},   // at the threshold
+		{"0.1.27", false},   // above
+		{"0.1.29", false},   // the verified build
+		{"0.2.0", false},    // a newer minor
+		{"1.0.0", false},    // a newer major
+		{"0.1.26.1", false}, // a patch above
+		{"0.1", true},       // a shorter build reads as older
+		{"0.1.dev", true},   // a non-numeric component reads as older
+	} {
+		if got := clusterBuildOlder(tc.build, minimumClusterBuild); got != tc.want {
+			t.Errorf("clusterBuildOlder(%q, %q) = %v, want %v", tc.build, minimumClusterBuild, got, tc.want)
+		}
 	}
 }
 

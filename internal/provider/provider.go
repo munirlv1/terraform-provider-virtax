@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,14 +19,50 @@ import (
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
-// minimumClusterBuild is the virtax build this provider is verified
-// against: a cluster reporting an older build gets a Configure warning.
-// The verified build is 0.1.29 (rules 16); the warning threshold stays at
-// 0.1.26 because the 0.1.27/0.1.28 changes the provider's create and
-// replace paths lean on landed by 0.1.26+ behavior, not on a verified
-// 0.1.26 run — anything below 0.1.26 predates rules the provider's own
-// tests assume and gets the warning.
-const minimumClusterBuild = "0.1.26"
+// minimumClusterBuild is the virtax build below which the provider warns at
+// configure time. The verified build is 0.1.29 (rules 16) — that is what the
+// live acceptance runs were on, and it is not claimed for anything older:
+// 0.1.26 is only the warning threshold, because the 0.1.27/0.1.28 changes
+// the provider's create and replace paths lean on landed by 0.1.26+
+// behavior. Anything at or above 0.1.26 configures silently (verified or
+// not); anything below 0.1.26 predates rules the provider's own tests
+// assume and gets the warning.
+const (
+	minimumClusterBuild  = "0.1.26"
+	verifiedClusterBuild = "0.1.29"
+)
+
+// clusterBuildOlder reports whether the cluster's build string is older than
+// the threshold build. Both are dotted numeric builds (0.1.26): they are
+// compared component by component as numbers — a string comparison would
+// call 0.1.9 older than nothing and newer than 0.1.26 ("0.1.9" > "0.1.26"
+// byte-wise). A build that does not fully parse (a suffix, an empty
+// component) is treated as older, so an unparseable build warns rather than
+// silently passing.
+func clusterBuildOlder(build, threshold string) bool {
+	bParts := strings.Split(build, ".")
+	tParts := strings.Split(threshold, ".")
+	for i := 0; i < len(bParts) || i < len(tParts); i++ {
+		b, t := -1, -1
+		if i < len(bParts) {
+			if n, err := strconv.Atoi(strings.TrimSpace(bParts[i])); err == nil {
+				b = n
+			}
+		}
+		if i < len(tParts) {
+			if n, err := strconv.Atoi(strings.TrimSpace(tParts[i])); err == nil {
+				t = n
+			}
+		}
+		// A missing or non-numeric component sorts as older (-1) on the
+		// build side and as newer-than-nothing (-1 reads equal) on the
+		// threshold side, whose components are always numeric here.
+		if b != t {
+			return b < t
+		}
+	}
+	return false
+}
 
 type virtaxProvider struct {
 	version string
@@ -205,11 +242,12 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 			"the cluster did not answer a Version call ("+verr.Error()+"), so the provider cannot confirm "+
 				"it speaks to the intended virtax cluster; the first resource call will say more.")
 	} else {
-		if ver.Build != "" && ver.Build < minimumClusterBuild {
+		if ver.Build != "" && clusterBuildOlder(ver.Build, minimumClusterBuild) {
 			resp.Diagnostics.AddWarning("virtax cluster is older than what this provider is verified against",
-				fmt.Sprintf("the cluster at %q reports build %s, this provider is verified against %s and later. "+
+				fmt.Sprintf("the cluster at %q reports build %s, this provider is verified against %s and later "+
+					"(builds from %s on configure without this warning, verified or not). "+
 					"Older clusters may reject calls this provider makes or answer them differently.",
-					endpoint, ver.Build, minimumClusterBuild))
+					endpoint, ver.Build, verifiedClusterBuild, minimumClusterBuild))
 		}
 		if ver.Raising {
 			resp.Diagnostics.AddWarning("virtax cluster is mid-upgrade",
