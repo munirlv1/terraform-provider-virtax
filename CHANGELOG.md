@@ -5,6 +5,19 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A proven-change promotion with a missing completion stamp runs the
+  script again.** The runner's `.ran` file (written after a passing check)
+  is an artifact of the run, no longer a decision input: with the stamp
+  missing, the provider could not tell that file from one an earlier life
+  of an identical promotion — or a fork restored from a point captured
+  after a run — wrote, so a retry could finish without a run it never
+  observed. Old proofs are cleared before the marker is staged (as before),
+  and only a run the apply itself made completes the promotion.
+
 ## [0.4.2] - 2026-12-31
 
 ### Changed

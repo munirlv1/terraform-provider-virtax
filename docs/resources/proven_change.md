@@ -26,10 +26,10 @@ run itself** ends with `status = "needs_human"` and the rollback point in
 `rollback_point_id` — the provider never rolls back by itself. A failure
 around the run (staging the files, writing the marker, writing the
 completion stamp after a passing run) keeps `status = "proven"` instead:
-the proof stands and the next apply retries the promotion — when the run
-itself passed and only the stamp write died, the retry finishes from the
-machine's run proof (`.ran`, written by the runner the moment the check
-passed) without running the script again. An approve that is set on the
+the proof stands and the next apply retries the promotion — by running the
+script again. The machine's run proof (`.ran`, written by the runner the
+moment the check passed) is an artifact of that run, never a decision
+input. An approve that is set on the
 first apply is refused: nothing is proven yet, so there is no proof_id to
 name.
 
@@ -198,7 +198,9 @@ re-derived from the cluster. Apply a new capture instead.
   in production. Both the marker and the stamp are written through a
   sibling temp file and a rename, so a torn write never leaves a half
   proof_id under the real name. The runner itself writes a run proof
-  (`.ran`, same proof_id) the moment the check passes. The proof forks (B
+  (`.ran`, same proof_id) the moment the check passes — an artifact of the
+  run, cleared with the promotion's files and before a re-staged marker,
+  never a substitute the provider finishes a promotion from. The proof forks (B
   and C) hold the **same marker, written before the script runs**, so a
   script that probes the marker cannot tell the proof fork from production
   and behave differently; the fork's marker is removed with the fork. After
@@ -207,15 +209,13 @@ re-derived from the cluster. Apply a new capture instead.
   of the same script is a no-op; a promotion of another script is refused
   while the marker stands. A marker whose stamp is missing **or holds
   other content** is not a completed promotion: the next approved apply
-  runs the script again — unless the machine's run proof names this
-  proof_id, in which case only the stamp is written, without a second run
-  of the script. The rollback point that predates the run is kept.
+  runs the script again — no file on the machine substitutes for a run the
+  apply observes. The rollback point that predates the run is kept.
 - A failure staging the files in production (the script or the marker
   write, or clearing a stale stamp) or writing the `.done` stamp after a
   passing run leaves the status `proven`: the proof stands and the next
-  apply retries the promotion — writing only the stamp when the machine's
-  run proof (`.ran`) shows the run itself passed. Only a failed script or
-  check run ends `needs_human`.
+  apply retries the promotion — running the script again. Only a failed
+  script or check run ends `needs_human`.
 - `needs_human` is a decision for a person: no apply promotes it again, even
   with the matching approve. Roll production back from the rollback point
   with `virtax_point` (a manual restore), or replace the resource for a

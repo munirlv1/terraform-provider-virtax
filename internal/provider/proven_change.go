@@ -321,9 +321,11 @@ func provenAgentDriver(agentCommand string) string {
 // marker read before a promotion). On production the runner additionally
 // writes the run proof (runProof non-empty): right after the check passes,
 // the proof_id lands in `<marker>.ran` through a temp file and a rename —
-// the machine's own, atomic evidence that this script's run passed there,
-// which a later apply whose completion-stamp write died can finish from
-// without running the script a second time.
+// a record of the run the provider then completes with the `.done` stamp.
+// The proof is an artifact of the run, never a decision input: the provider
+// finishes an unstamped promotion by running the script again, and clears
+// old proofs before it stages the marker, so the file beside a finished
+// stamp is always this run's own write.
 func provenRunnerScript(check, runProof string) string {
 	s := "set -e\n" +
 		"mkdir -p \"$(dirname " + provenScriptPath + ")\"\n" +
@@ -1219,8 +1221,7 @@ func (r *provenChangeResource) Read(ctx context.Context, req resource.ReadReques
 		if stamp != state.ProofID.ValueString() {
 			resp.Diagnostics.AddWarning("Promotion stamp does not hold the proof",
 				"production holds this change's marker but its completion stamp is missing or names another "+
-					"proof: the recorded promotion is unfinished. The next approved apply runs the script again "+
-					"— or, when the machine holds its run proof, writes the stamp without a second run.")
+					"proof: the recorded promotion is unfinished. The next approved apply runs the script again.")
 		}
 	}
 }
@@ -1362,23 +1363,16 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// this promotion completed.
 	alreadyDone := existing == state.ProofID.ValueString() && stamp == state.ProofID.ValueString()
 	// An unfinished run — this proof's marker without its stamp (absent, or
-	// holding other content) — is what the retry below picks up. The run
-	// proof (`.ran`, written by the runner itself the moment the check
-	// passed) tells the two retries apart: present and naming this proof
-	// means the run passed and only the completion stamp is missing, so the
-	// retry writes the stamp without running the script again; anything
-	// else means the run itself died and must run again.
+	// holding other content) — is what the retry below picks up, and it
+	// always runs the script again. The `.ran` file the runner writes after
+	// a passing check is evidence on the machine's disk, never a decision
+	// input: when the stamp is missing, the provider cannot tell a `.ran`
+	// this run's own lifecycle wrote from one an earlier life of an
+	// identical promotion (or a fork restored from a point captured after a
+	// run) wrote — so no file proves the run passed here. A run that passed
+	// but lost its stamp before the provider could write one runs again;
+	// the script is required to be idempotent-shaped anyway.
 	unfinished := existing == state.ProofID.ValueString() && !alreadyDone
-	runProof := ""
-	if unfinished {
-		var rerr error
-		runProof, rerr = readDoneStamp(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".ran")
-		if rerr != nil {
-			resp.Diagnostics.AddError("Read promotion marker failed", rerr.Error())
-			return
-		}
-	}
-	runPassedHere := unfinished && runProof == state.ProofID.ValueString()
 	// A torn marker — a strict prefix of this proof (a cut-off write) and
 	// not the whole proof, which the unfinished case above already covers —
 	// is retryable too: the marker write is re-done atomically below.
@@ -1430,19 +1424,18 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 	if existing != "" && !tornMarker {
 		// This script's marker without the stamp: the run never completed —
-		// retry below (or, with the run-passed record, finish without a
-		// second run). A torn prefix of this proof: retry below, the marker
-		// write is redone. Another script's marker: refused.
+		// the retry below runs the script again (no machine file is a
+		// substitute for a run this apply observed). A torn prefix of this
+		// proof: retry below, the marker write is redone. Another script's
+		// marker: refused.
 		if existing != state.ProofID.ValueString() {
 			resp.Diagnostics.AddError("Promotion refused",
 				fmt.Sprintf("production holds the promotion marker %q of another change; remove that marker "+
 					"(or that change's resource) before promoting this one.", existing))
 			return
 		}
-		if !runPassedHere {
-			resp.Diagnostics.AddWarning("Retrying an unfinished promotion",
-				"Production holds this script's marker but no completed-run stamp; the promotion runs again.")
-		}
+		resp.Diagnostics.AddWarning("Retrying an unfinished promotion",
+			"Production holds this script's marker but no completed-run stamp; the promotion runs again.")
 	}
 
 	// The configuration's labels and tags reach the helpers this apply
@@ -1523,24 +1516,11 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 	}
 
-	// The stamp-only retry: the runner itself proved on the machine (`.ran`
-	// naming this proof beside this proof's marker) that the script and the
-	// check passed here. Only the completion stamp is missing; the script
-	// must not run again. The stamp write is atomic, so a torn attempt
-	// leaves the same recoverable shape, never a half-written stamp under
-	// the real name.
-	if runPassedHere {
-		out.Status = types.StringValue(provenStatusProven)
-		if err := writeMachineFileAtomic(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done", state.ProofID.ValueString()); err != nil {
-			writeState()
-			resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
-				" — the production run already passed (the machine holds its run proof), so the next apply writes the stamp without running the script again.")
-			return
-		}
-		out.Status = types.StringValue(provenStatusPromoted)
-		writeState()
-		return
-	}
+	// The run itself always runs on the retry: the machine's `.ran` file is
+	// never a substitute for a run this apply observed (see the unfinished
+	// note above). The fresh-run path clears any old `.ran` before the
+	// marker is staged, so nothing but this run's own write can stand
+	// beside the finished stamp.
 
 	// Fork C: one more clean fork of the rollback point; the script runs
 	// there unchanged, and the check must pass, before production is
@@ -1685,13 +1665,11 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// completed, not an anonymous "done". Written after, so the marker
 	// alone never claims a completed promotion — and through a temp file
 	// plus rename, so a torn write cannot leave a half proof_id under the
-	// stamp's name. The runner has already written the machine-side run
-	// proof (`.ran`), so a stamp write that dies here retries without a
-	// second run.
+	// stamp's name.
 	if err := writeMachineFileAtomic(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done", state.ProofID.ValueString()); err != nil {
 		writeState()
 		resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
-			" — the production run passed and the machine holds its run proof; the next apply writes the stamp without running the script again.")
+			" — the production run passed; the next apply retries the promotion and runs the script again.")
 		return
 	}
 	// Verified, not assumed: the marker and its stamp are read back once the

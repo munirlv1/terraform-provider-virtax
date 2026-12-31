@@ -20,9 +20,9 @@ import (
 //   - name/labels/tags apply in place on every Update path, including the
 //     empty approve and the refused approve, and a labels-only plan
 //     (approve unchanged) promotes normally,
-//   - a done-stamp failure with the private run-passed record finishes the
-//     promotion without re-running the script, and its error no longer
-//     says the promotion "did not run",
+//   - a done-stamp failure is retried by running the script again — the
+//     machine's `.ran` artifact is never a decision input, and the error
+//     no longer says the promotion "did not run",
 //   - a torn (partial proof_id) marker is a retryable write, not another
 //     change's marker to refuse.
 
@@ -267,7 +267,14 @@ func TestProvenWrongApproveAppliesLabelsInPlace(t *testing.T) {
 // A stamp-write failure after a passing run leaves the private run-passed
 // record; the retry writes the stamp without running the script again, and
 // its error never claims the promotion "did not run".
-func TestProvenStampFailureRetryWritesStampWithoutRerun(t *testing.T) {
+// A stamp write that dies after a passing run is retried by running the
+// script again: the `.ran` file the runner wrote is an artifact on the
+// machine's disk, never evidence the provider decides from — with the stamp
+// missing, an identical promotion's earlier life (or a fork restored from a
+// point captured after a run) could have written the same file. The script
+// is required to be safe to re-run; the retry reuses the pre-run rollback
+// point and finishes promoted.
+func TestProvenStampFailureRetryRunsAgain(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
 	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
@@ -293,17 +300,17 @@ func TestProvenStampFailureRetryWritesStampWithoutRerun(t *testing.T) {
 	if !udiags.hasError() || !udiags.errorNames("Write the promotion's done stamp failed") {
 		t.Fatalf("update diags = %v, want a stamp-write failure", udiags.diags)
 	}
-	// The error no longer says the promotion did not run: it ran, and the
-	// record of it is kept.
-	if strings.Contains(diagString(udiags.diags), "did not run") {
-		t.Errorf("the stamp failure still claims the promotion did not run: %v", udiags.diags)
+	// The error says the promotion ran and the retry runs it again.
+	if !strings.Contains(diagString(udiags.diags), "the next apply retries the promotion") {
+		t.Errorf("the stamp failure no longer points at a re-run: %v", udiags.diags)
 	}
 	if failed.Status.ValueString() != provenStatusProven {
 		t.Errorf("status = %q after the stamp failure, want proven (retryable)", failed.Status.ValueString())
 	}
 
-	// The retry: the script must not run again in production; only the
-	// stamp is written. Count the production runs between the two applies.
+	// The retry: the stamp was missing, so the script runs again — no file
+	// the failed run left is trusted as a substitute for a run the retry
+	// observes. Count the production runs between the two applies.
 	runsBefore := 0
 	for _, e := range f.execRecord() {
 		if e.Machine == machineID && strings.Contains(strings.Join(e.Command, " "), "if [ ! -f ") {
@@ -324,8 +331,14 @@ func TestProvenStampFailureRetryWritesStampWithoutRerun(t *testing.T) {
 			runsAfter++
 		}
 	}
-	if runsAfter != runsBefore {
-		t.Errorf("the retry re-ran the production script (%d -> %d runs), want stamp-only", runsBefore, runsAfter)
+	if runsAfter != runsBefore+1 {
+		t.Errorf("the retry ran the production script %d -> %d times, want exactly one more run", runsBefore, runsAfter)
+	}
+	// The old `.ran` was cleared before the run, and the retry's own run
+	// rewrote it with the same proof: the proof beside the finished stamp
+	// is this run's write.
+	if got := fs.ran(machineID); got != proof {
+		t.Errorf(".ran after the retry = %q, want the proof %q from this run", got, proof)
 	}
 	if stamp := fs.file(machineID, provenMarkerPath+".done"); stamp != proof {
 		t.Errorf("done stamp = %q, want the proof_id %q", stamp, proof)
