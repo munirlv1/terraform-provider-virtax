@@ -349,10 +349,11 @@ func TestSecretFilesEmptyUserConvergence(t *testing.T) {
 	}
 }
 
-// An omitted mode is the cluster's 0644 default. A cluster that reports that
-// default back (this one does not today, but the API allows it) must read as
-// equal to an omitted mode, on import and after refresh, instead of planning
-// a replacement on every apply. A real mode difference still replaces.
+// An omitted mode sends the provider's 0400 default, and a cluster that
+// reports the sent mode back (this one does not today, but the API allows
+// it) must read as equal to an omitted mode, on import and after refresh,
+// instead of planning a replacement on every apply. A real mode difference —
+// any explicit mode other than the default — still replaces.
 func TestSecretFilesOmittedModeConvergence(t *testing.T) {
 	fileType := secretFileObjectType().(types.ObjectType).AttrTypes
 	file := func(mode types.String) types.Object {
@@ -368,8 +369,8 @@ func TestSecretFilesOmittedModeConvergence(t *testing.T) {
 		}
 		return types.ListValueMust(secretFileObjectType(), values)
 	}
-	nullMode, saidDefault := types.StringNull(), types.StringValue("0644")
-	four := types.StringValue("0400")
+	nullMode, sent := types.StringNull(), types.StringValue("0400")
+	explicit := types.StringValue("0600")
 	tests := []struct {
 		name    string
 		state   types.List
@@ -377,14 +378,14 @@ func TestSecretFilesOmittedModeConvergence(t *testing.T) {
 		plan    types.List
 		wantRep bool
 	}{
-		{"imported default mode converges", files(saidDefault), files(nullMode), files(nullMode), false},
-		{"reported default converges after refresh", files(nullMode), files(nullMode), files(saidDefault), false},
-		{"the reverse direction converges", files(saidDefault), files(saidDefault), files(nullMode), false},
+		{"imported sent mode converges", files(sent), files(nullMode), files(nullMode), false},
+		{"reported sent mode converges after refresh", files(nullMode), files(nullMode), files(sent), false},
+		{"the reverse direction converges", files(sent), files(sent), files(nullMode), false},
 		{"unchanged omitted modes stay", files(nullMode), files(nullMode), files(nullMode), false},
-		{"unchanged explicit modes stay", files(four), files(four), files(four), false},
-		{"a real mode change replaces", files(four), files(nullMode), files(nullMode), true},
-		{"a gained mode replaces", files(nullMode), files(four), files(four), true},
-		{"a mode other than the default replaces", files(nullMode), files(four), files(four), true},
+		{"unchanged explicit modes stay", files(explicit), files(explicit), files(explicit), false},
+		{"an explicit mode other than the default replaces", files(sent), files(explicit), files(explicit), true},
+		{"a gained explicit mode replaces", files(nullMode), files(explicit), files(explicit), true},
+		{"a real mode change replaces", files(explicit), files(nullMode), files(nullMode), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

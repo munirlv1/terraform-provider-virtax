@@ -565,9 +565,12 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 	return true
 }
 
-// secretFileDefaultMode is what the cluster uses for a secret file whose mode
-// is omitted, per its API documentation (0644 unless given).
-const secretFileDefaultMode = "0644"
+// secretFileDefaultMode is the mode the provider sends for a secret file
+// whose configuration omits one: 0400, owner read-only. The cluster's own
+// default (0644) lets every user on the machine read the secret, so the
+// provider names the mode explicitly instead. A cluster that reports this
+// mode back is kept equal to an omitted mode and plans no replacement.
+const secretFileDefaultMode = "0400"
 
 // emptyUserValue reports whether a secret file's user is no user at all:
 // absent, or configured empty. An unknown value is not one.
@@ -842,6 +845,128 @@ func (nonNullStringElements) ValidateMap(_ context.Context, req validator.MapReq
 		if element.IsNull() {
 			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Invalid value", "must not be null.")
 		}
+	}
+}
+
+// eachMapValue runs a string validator on every known value of a map. Null
+// elements are nonNullStringElements' report, unknown ones are apply's.
+type eachMapValue struct{ inner validator.String }
+
+func (v eachMapValue) Description(_ context.Context) string {
+	return v.inner.Description(context.Background())
+}
+
+func (v eachMapValue) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (v eachMapValue) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key, element := range req.ConfigValue.Elements() {
+		s, ok := element.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		innerResp := &validator.StringResponse{}
+		v.inner.ValidateString(context.Background(),
+			validator.StringRequest{ConfigValue: s, Path: req.Path.AtMapKey(key)}, innerResp)
+		resp.Diagnostics.Append(innerResp.Diagnostics...)
+	}
+}
+
+// secretRefFormat requires the STORE/SECRET shape the environment builder
+// parses at apply, so a malformed reference fails at plan instead.
+type secretRefFormat struct{}
+
+func (secretRefFormat) Description(_ context.Context) string {
+	return "must be STORE/SECRET"
+}
+
+func (v secretRefFormat) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretRefFormat) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if _, err := parseSecretRef(req.ConfigValue.ValueString()); err != nil {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret reference", err.Error())
+	}
+}
+
+// absolutePath rejects a relative secret-file path. The cluster mounts files
+// by absolute path; a relative one fails at apply, after a replacement has
+// already destroyed the replaced machine.
+type absolutePath struct{}
+
+func (absolutePath) Description(_ context.Context) string {
+	return "must be an absolute path"
+}
+
+func (v absolutePath) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (absolutePath) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if !strings.HasPrefix(value, "/") {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret file path",
+			fmt.Sprintf("%q is not an absolute path: it must start with \"/\", e.g. /run/secrets/db.", value))
+	}
+}
+
+// secretFileUser rejects a user carrying stray whitespace: an empty value is
+// the cluster's no-user and stays legal, but " app" or "app " names nobody.
+type secretFileUser struct{}
+
+func (secretFileUser) Description(_ context.Context) string {
+	return "must not have leading or trailing spaces"
+}
+
+func (v secretFileUser) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretFileUser) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if value != "" && value != strings.TrimSpace(value) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret file user",
+			fmt.Sprintf("%q has leading or trailing spaces and names no user; write the user plainly, or omit user (or write \"\") for the cluster's no-user.", value))
+	}
+}
+
+// secretFilesList rejects two files mounted at one path: the cluster would
+// mount both and only one wins, silently.
+type secretFilesList struct{}
+
+func (secretFilesList) Description(_ context.Context) string {
+	return "must not mount two secrets at one path"
+}
+
+func (v secretFilesList) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretFilesList) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	seen := map[string]int{}
+	for i, element := range req.ConfigValue.Elements() {
+		obj, ok := element.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue
+		}
+		p, ok := obj.Attributes()["path"].(types.String)
+		if !ok || p.IsNull() || p.IsUnknown() {
+			continue
+		}
+		if first, dup := seen[p.ValueString()]; dup {
+			resp.Diagnostics.AddAttributeError(req.Path.AtListIndex(i).AtName("path"),
+				"Duplicate secret file path",
+				fmt.Sprintf("two secret files are mounted at %s (elements %d and %d); the cluster keeps one. Give each file its own path.", p.ValueString(), first, i))
+			continue
+		}
+		seen[p.ValueString()] = i
 	}
 }
 

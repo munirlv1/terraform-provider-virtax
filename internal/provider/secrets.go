@@ -789,15 +789,19 @@ func (r *sshKeyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	k, err := r.find(ctx, state)
-	if gone(err) {
+	// Revoke from state alone: the stored ID is the authoritative identity
+	// Read and Update already use, and a lookup here adds an RPC whose only
+	// failure mode is refusing to revoke a key the state can still name.
+	gateway, id := state.GatewayID.ValueString(), strings.TrimSpace(state.ID.ValueString())
+	if id == "" && strings.HasPrefix(strings.TrimSpace(state.PublicKey.ValueString()), "shk_") {
+		id = strings.TrimSpace(state.PublicKey.ValueString())
+	}
+	if gateway == "" || id == "" {
+		resp.Diagnostics.AddError("Delete SSH key failed",
+			"state names no gateway and key to revoke; the key may still sign in. Revoke it explicitly with vx gateway revoke.")
 		return
 	}
-	if err != nil {
-		resp.Diagnostics.AddError("Delete SSH key failed", err.Error())
-		return
-	}
-	if err := r.client.RevokeSSHKey(ctx, k.Gateway, k.ID); err != nil && !gone(err) {
+	if err := r.client.RevokeSSHKey(ctx, gateway, id); err != nil && !gone(err) {
 		resp.Diagnostics.AddError("Revoke SSH key failed", err.Error())
 	}
 }
@@ -808,6 +812,17 @@ func (r *sshKeyResource) ImportState(ctx context.Context, req resource.ImportSta
 	gateway, key, err := splitGatewayKey(req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Import virtax_ssh_key failed", err.Error())
+		return
+	}
+	// The same guard the schema runs for a configured key: an import that
+	// carries private key material fails here, before any read sends it to
+	// the cluster.
+	vresp := &validator.StringResponse{}
+	noPrivateKey{}.ValidateString(ctx, validator.StringRequest{
+		ConfigValue: types.StringValue(key), Path: path.Root("public_key"),
+	}, vresp)
+	resp.Diagnostics.Append(vresp.Diagnostics...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, sshKeyModel{
