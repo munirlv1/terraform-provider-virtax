@@ -95,7 +95,7 @@ jobs:
       # (and say so in the release notes).
       - name: Verify GPG key fingerprint
         env:
-          EXPECTED_FINGERPRINT: 8C3BEF9B2A41D0C75E6A0B14F4D2A9E3C7B105D6
+          EXPECTED_FINGERPRINT: 2B38A023AF558D889D1085471F200156408334E7
         run: |
           imported="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')"
           if [ -z "$imported" ]; then

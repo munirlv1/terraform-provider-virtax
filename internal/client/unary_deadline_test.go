@@ -77,7 +77,6 @@ func TestUnaryDeadlineKeepsAPIKeyMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	type authKey struct{}
 	var got context.Context
 	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(
 		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {

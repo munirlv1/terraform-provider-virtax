@@ -83,7 +83,7 @@ jobs:
           # code came from, so a swapped upload fails the check instead of
           # regenerating with different bytes.
           mkdir -p .proto-toolchain
-          echo "46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8  .proto-toolchain/protoc.zip" > .proto-toolchain/protoc.zip.sha256
+          echo "46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8  protoc.zip" > .proto-toolchain/protoc.zip.sha256
           curl -fsSL -o .proto-toolchain/protoc.zip \
             https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-linux-x86_64.zip
           (cd .proto-toolchain && sha256sum -c protoc.zip.sha256)

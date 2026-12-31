@@ -87,6 +87,8 @@ WORK=$(mktemp -d)
 mkdir -p "$WORK/gen"
 trap 'rm -rf "$WORK"' EXIT
 
+# $FILES must word-split into one argument per proto.
+# shellcheck disable=SC2086
 protoc -I proto -I "$INCLUDE" \
   --go_out="$WORK/gen" --go_opt="$GO_OPTS" \
   --go-grpc_out="$WORK/gen" --go-grpc_opt="$GRPC_OPTS" \

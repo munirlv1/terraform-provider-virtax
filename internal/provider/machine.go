@@ -539,15 +539,6 @@ func validateMachineCeilings(cfg machineModel, diags *diag.Diagnostics) {
 	}
 }
 
-// anyEnvironmentConfigured reports whether any environment attribute is
-// configured, even to a value the plan has not resolved yet: an EFI create
-// refuses them all the same, whatever they would have held.
-func anyEnvironmentConfigured(plan machineModel) bool {
-	configured := func(v attr.Value) bool { return v != nil && !v.IsNull() }
-	return configured(plan.Env) || configured(plan.EnvSecret) ||
-		configured(plan.EnvFrom) || configured(plan.SecretFiles)
-}
-
 // machinePlansReplacement mirrors the replace-time plan modifiers on the
 // attributes that force replacement, so ModifyPlan can tell a planned
 // replacement from an in-place update. It runs after the schema's own plan
@@ -575,8 +566,8 @@ func machinePlansReplacement(cfg, plan, state machineModel) bool {
 	}
 	// network_id: requiresReplaceUnlessEmptyString.
 	if !plan.NetworkID.Equal(state.NetworkID) &&
-		!(state.NetworkID.IsNull() && explicitlyEmptyString(cfg.NetworkID)) &&
-		!(explicitlyEmptyString(state.NetworkID) && cfg.NetworkID.IsNull() && plan.NetworkID.IsNull()) {
+		(state.NetworkID.IsNull() || !explicitlyEmptyString(cfg.NetworkID)) &&
+		(!explicitlyEmptyString(state.NetworkID) || !cfg.NetworkID.IsNull() || !plan.NetworkID.IsNull()) {
 		return true
 	}
 	// command, args, env_from: requiresReplaceUnlessEmpty on lists.

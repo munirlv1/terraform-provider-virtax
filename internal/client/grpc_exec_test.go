@@ -135,14 +135,12 @@ type execExitedServer struct {
 }
 
 func (s *execExitedServer) Exec(stream insidepb.Inside_ExecServer) error {
-	for {
-		if _, err := stream.Recv(); err != nil {
-			return nil
-		}
-		// The server cannot see the end marker's arrival from Recv alone;
-		// answering after the first request is enough for these tests.
-		return stream.Send(&insidepb.Written{Written: &insidepb.Written_Exited{Exited: s.exited}})
+	if _, err := stream.Recv(); err != nil {
+		return nil
 	}
+	// The server cannot see the end marker's arrival from Recv alone;
+	// answering after the first request is enough for these tests.
+	return stream.Send(&insidepb.Written{Written: &insidepb.Written_Exited{Exited: s.exited}})
 }
 
 // An Exited carrying only a signal is a death by signal: the exit code

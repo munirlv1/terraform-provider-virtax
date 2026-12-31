@@ -18,8 +18,10 @@ if [ ${#EXAMPLES[@]} -eq 0 ]; then
 fi
 
 if [ -f "$ROOT/../cluster.env" ] && [ -z "${VIRTAX_API:-}" ]; then
+  set -a
   # shellcheck disable=SC1091
-  set -a; . "$ROOT/../cluster.env"; set +a
+  . "$ROOT/../cluster.env"
+  set +a
 fi
 : "${VIRTAX_API:?set VIRTAX_API to the cluster endpoint}"
 : "${VIRTAX_API_KEY:?set VIRTAX_API_KEY to an operator/app API key}"
@@ -28,6 +30,8 @@ fi
 now() { date +%s.%N; }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b-a }'; }
 
+rc=0
+cleanup_rc=0
 tmp=""
 confirmed_tmp=""
 cleanup() {

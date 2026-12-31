@@ -19,8 +19,10 @@ VX=${VX:-vx}
 DEMO="$ROOT/examples/demo"
 
 if [ -f "$ROOT/../cluster.env" ] && [ -z "${VIRTAX_API:-}" ]; then
+  set -a
   # shellcheck disable=SC1091
-  set -a; . "$ROOT/../cluster.env"; set +a
+  . "$ROOT/../cluster.env"
+  set +a
 fi
 : "${VIRTAX_API:?set VIRTAX_API to the cluster endpoint}"
 : "${VIRTAX_API_KEY:?set VIRTAX_API_KEY to an operator/app API key}"
@@ -57,21 +59,21 @@ TRACKED_IDS=()
 FORGET=()
 require_id() {
   local kind=$1 id=$2
-  [ -n "$kind" ] && [ -n "$id" ] && [ "$id" != "null" ] || {
+  if [ -z "$kind" ] || [ -z "$id" ] || [ "$id" = "null" ]; then
     echo "invalid $kind ID '$id'" >&2
     return 1
-  }
+  fi
   if [ "$kind" = "ssh-key" ]; then
     case "$id" in
       *"|"*"|"*) echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2; return 1 ;;
       *"|"*) ;;
       *) echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2; return 1 ;;
     esac
-    [ -n "${id%%|*}" ] && [ -n "${id#*|}" ] &&
-      [ "${id%%|*}" != "null" ] && [ "${id#*|}" != "null" ] || {
+    if [ -z "${id%%|*}" ] || [ -z "${id#*|}" ] ||
+      [ "${id%%|*}" = "null" ] || [ "${id#*|}" = "null" ]; then
       echo "invalid ssh-key ID '$id' (want GATEWAY_ID|KEY_ID)" >&2
       return 1
-    }
+    fi
   fi
 }
 forget() {
@@ -2163,6 +2165,8 @@ ROLLBACK=$(state_field virtax_proven_change.demo rollback_point_id)
 track_id point "$ROLLBACK"
 "$VX" point get "$ROLLBACK" >/dev/null
 # The change took effect, and the marker names the proof.
+# The inner $() must reach the machine's sh unexpanded, hence single quotes.
+# shellcheck disable=SC2016
 "$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c 'test "$(cat /var/lib/demo/marker)" = proven-live'
 "$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c "test \"\$(cat /var/lib/proven-change/marker)\" = '$PROOF'"
 "$VX" machine exec "$(state_id virtax_machine.target)" -- sh -c "test \"\$(cat /var/lib/proven-change/marker.done)\" = '$PROOF'"
@@ -2208,6 +2212,8 @@ if "$VX" machine exec "$TGT" -- test -f /root/proven-change/change.sh 2>/dev/nul
   echo "the staged change script survived the destroy" >&2
   exit 1
 fi
+# The inner $() must reach the machine's sh unexpanded, hence single quotes.
+# shellcheck disable=SC2016
 "$VX" machine exec "$TGT" -- sh -c 'test "$(cat /var/lib/demo/marker)" = proven-live'
 # The scenario's own target and disk go last through the provider: the
 # suite's final inventory sweep allows no acc-* object anywhere, and catches

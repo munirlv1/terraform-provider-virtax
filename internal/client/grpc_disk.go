@@ -41,6 +41,9 @@ func (c *grpcClient) CreateDisk(ctx context.Context, src DiskSource, d Described
 	default:
 		return nil, fmt.Errorf("create disk: one of size_bytes, image, url or copy_of is required")
 	}
+	if err != nil {
+		return nil, wrap("create disk", err)
+	}
 	// The create answer is a disk that is not ready yet; Ready holds
 	// the call open until it is, or failed says why it never will be.
 	// Keep the created disk on a readiness error so the provider can

@@ -178,28 +178,6 @@ func TestProvenCreateMachineErrorKeepsForkID(t *testing.T) {
 	}
 }
 
-// clusterPointIDs lists the point ids the fake holds.
-func clusterPointIDs(f *fakeCluster) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]string, 0, len(f.points))
-	for id := range f.points {
-		out = append(out, id)
-	}
-	return out
-}
-
-// clusterDiskIDs lists the disk ids the fake holds.
-func clusterDiskIDs(f *fakeCluster) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]string, 0, len(f.disks))
-	for id := range f.disks {
-		out = append(out, id)
-	}
-	return out
-}
-
 // clusterMachineIDs lists the machine ids the fake holds.
 func clusterMachineIDs(f *fakeCluster) []string {
 	f.mu.Lock()
