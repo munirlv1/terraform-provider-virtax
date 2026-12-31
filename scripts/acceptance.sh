@@ -305,12 +305,12 @@ cleanup() {
       # Anything the cluster holds now that the baseline did not is this
       # run's leftover, whatever its name.
       if ! extra=$(printf '%s' "$inventory" | jq -er --argjson base "${BASELINE[$kind]}" \
-        "[input.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not))] | length"); then
+        "[.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not))] | length"); then
         echo "cleanup: could not compare the $kind inventory against the baseline" >&2
         failed=1
       elif [ "$extra" != "0" ]; then
         printf '%s' "$inventory" | jq -r --argjson base "${BASELINE[$kind]}" \
-          "[input.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not)) | (.name // .id)]" \
+          "[.${kind}s[] | select((.id // \"\") as \$id | ([\$base.${kind}s[] | .id] | index(\$id) | not)) | (.name // .id)]" \
           | while IFS= read -r obj; do echo "leftover $kind object from this run: $obj" >&2; done
         failed=1
       fi
@@ -337,15 +337,17 @@ cleanup() {
         echo "leftover acc-* secret stores or credentials remain (possibly from an earlier run)" >&2
         failed=1
       fi
+      # kind holds a space ("secret store"), so split on the last colon:
+      # kind:body:collection read backwards keeps the JSON body intact.
       for pair in "secret store:$stores_inventory:stores" "registry-credential:$credentials_inventory:credentials"; do
-        kind=${pair%%:*}; rest=${pair#*:}; collection=${rest%%:*}; body=${rest#*:}
+        collection=${pair##*:}; rest=${pair%:*}; body=${rest#*:}; kind=${rest%%:*}
         if ! extra=$(printf '%s' "$body" | jq -er --argjson base "${BASELINE[$kind]}" \
-          "[input.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not))] | length"); then
+          "[.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not))] | length"); then
           echo "cleanup: could not compare the $kind inventory against the baseline" >&2
           failed=1
         elif [ "$extra" != "0" ]; then
           printf '%s' "$body" | jq -r --argjson base "${BASELINE[$kind]}" \
-            "[input.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not)) | (.name // .id)]" \
+            "[.${collection}[] | select((.id // \"\") as \$id | ([\$base.${collection}[] | .id] | index(\$id) | not)) | (.name // .id)]" \
             | while IFS= read -r obj; do echo "leftover $kind object from this run: $obj" >&2; done
           failed=1
         fi
