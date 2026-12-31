@@ -9,9 +9,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A machine replacement plans cleanly with an unknown `disk_id`** (and
-  any other create value an unresolved expression leaves unknown — see the
-  entry above). The dependent-disk shape and Create's continued refusal
+- **A machine replacement plans cleanly with an unknown `disk_id`**
+  (and any other create value an unresolved expression leaves unknown —
+  see the 0.4.3 entry "A replacement plans cleanly with unresolved create
+  values"). The dependent-disk shape and Create's continued refusal
   carry unit tests.
 - **A network create whose range the cluster picks itself lands known in
   state.** virtax 0.1.29 addresses networks net by net, so its create reply
@@ -34,7 +35,54 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed wherever that file does not exist, and CI's "Check example
   configurations" step (ubuntu-latest) failed on it while a developer box
   with a generated key passed 25/25. The snippet now carries the key
-  material inline; the docs example matches.
+  material inline; the docs example matches. The README's wider
+  quick-start snippet keeps `file(pathexpand(...))` (a real user pastes
+  their own key there); only the always-validated per-resource snippet
+  changed.
+
+- **The proven-change run proof dies with its promotion.** The runner's
+  `.ran` proof is removed with the promotion's production files (destroy,
+  cleanup) and cleared before a new marker is staged, so a stale `.ran`
+  from an earlier promotion can never finish a failed or different run: a
+  retry after a torn marker re-runs the script exactly once.
+- **A fork with `env = {}` is created stopped**, cleared, then started. The
+  create request used to ask for a running fork, so the machine booted on
+  the point's captured variables before the stop/environment/start cycle
+  emptied them — a window an event watcher or snapshot between create and
+  stop would catch, holding exactly the variables the configuration asked
+  to clear.
+- **A replacement plans phase/on/ip_address unknown.** The three
+  computed-only attributes carried UseStateForUnknown, so a replacement's
+  create ran with the replaced machine's phase, worker and address pinned
+  into the plan; the read-back that answers the new machine's values then
+  disagreed with the plan it was applied against. A replacement's
+  create-like re-plan never pins the old object's values (public_port
+  covered by the same regression test).
+- **Egress narrowing follows first-match traffic, not allow-rule removals.**
+  A new deny between two allows is a narrowing (it was read as none);
+  removing an allow for a block no rule names is not (it was read as one);
+  a deny shadowing a later allow is visible. A policy change that takes
+  access away still lands before the machine is started, resumed or woken.
+- **Create-time unknown guards read the configuration, not the plan**:
+  `public_port` and `virtax_ssh_key` create refused or backfilled based on
+  planned values, so an attribute the cluster chooses (an omitted
+  address/port, the authorized key's gateway, users) could read as a
+  configured empty and send a wrong or refused RPC. Omitted means
+  cluster-chosen; configured unknown is still refused before the RPC.
+- **A failing disk-create RPC is wrapped, not panicked**, on every source
+  (image, url, copy_of, size).
+- **The atomic machine-file write refuses a symlink at the temp name** —
+  a planted `marker.tmp` took the staged content wherever it pointed;
+  the temp name is now symlink-checked before anything is staged (the
+  real path already was, behind the rename).
+- **A delete with no id in state refuses before any RPC** across every
+  tracked delete (point, disk, host, public port, secret store, registry
+  credential): the empty-id removal was answered not-found and read as a
+  successful delete that silently orphaned the real object.
+- **A legacy `0644` mode beside an omitted one plans no replacement**
+  (the state-convergence half of the secret_files change in 0.4.2).
+- CI runs shellcheck on `scripts/*.sh`, and the scripts are clean: the
+  final sweep's colon-pair arithmetic and jq input bugs are fixed.
 
 - **A proven-change promotion with a missing completion stamp runs the
   script again.** The runner's `.ran` file (written after a passing check)
@@ -59,10 +107,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Update now sends the plan's list whenever it is known; a create and an
   unpinned plan still read the configuration.
 - **A delete with no id in state refuses before any RPC on network and
-  machine too**, the same guard the other tracked deletes (point, disk,
-  host, public port, secret store, registry credential) already hold: the
-  empty-id removal was answered not-found and read as a successful delete
-  that silently orphaned the object.
+  machine too**, joining the same guard every tracked delete (point, disk,
+  host, public port, secret store, registry credential) holds since
+  earlier in this list: the empty-id removal was answered not-found and
+  read as a successful delete that silently orphaned the object.
 - **A replacement plans cleanly with unresolved create values.** The
   replacement's create-like re-plan leaves values unknown that Terraform
   resolves before the apply's create RPC: the re-derived `egress_all` and
