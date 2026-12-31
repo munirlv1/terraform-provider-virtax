@@ -9,6 +9,14 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The `virtax_ssh_key` example snippet validates everywhere again.** It read
+  the example key with `file(pathexpand("~/.ssh/id_ed25519.pub"))`, which
+  `terraform validate` evaluates on the validating machine — so the check
+  failed wherever that file does not exist, and CI's "Check example
+  configurations" step (ubuntu-latest) failed on it while a developer box
+  with a generated key passed 25/25. The snippet now carries the key
+  material inline; the docs example matches.
+
 - **A proven-change promotion with a missing completion stamp runs the
   script again.** The runner's `.ran` file (written after a passing check)
   is an artifact of the run, no longer a decision input: with the stamp

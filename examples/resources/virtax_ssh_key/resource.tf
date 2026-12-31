@@ -8,9 +8,12 @@ terraform {
   }
 }
 
+# The public key material itself, not a file() call: the snippet must stay
+# valid on any machine that validates it (a file() here makes terraform
+# validate depend on ~/.ssh/id_ed25519.pub existing on the validating host).
 resource "virtax_ssh_key" "deploy" {
   gateway_id = "gtw_..."
-  public_key = file(pathexpand("~/.ssh/id_ed25519.pub"))
+  public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFkHtcPEaCWOZkHX3zEbj0s3xE2gy4wHdH5eWhTpamEU snippet-example"
   users      = ["ubuntu"]
   name       = "deploy"
 }
