@@ -1838,6 +1838,41 @@ func machineNetName(m *client.Machine) string {
 	return "net0"
 }
 
+// secretFilesLegacyModes reports whether the plan's secret_files carry the
+// legacy-0644 shape the mode leg of secretFilesDifferOnlyByEmptyUser keeps
+// equal: a state file at the old cluster default 0644 where the plan omits
+// the mode (or the reverse after a refresh). That pairing plans no
+// replacement, and Update's re-send converges it to the provider's 0400.
+// A genuinely configured 0644 (set on both sides, or set in the plan) is a
+// real value, not this shape, and re-sends nothing.
+func secretFilesLegacyModes(ctx context.Context, plan, state types.List) bool {
+	if plan.IsNull() || plan.IsUnknown() || state.IsNull() || state.IsUnknown() {
+		return false
+	}
+	var planned, stated []secretFileModel
+	diags := plan.ElementsAs(ctx, &planned, false)
+	diags.Append(state.ElementsAs(ctx, &stated, false)...)
+	if diags.HasError() || len(planned) != len(stated) {
+		return false
+	}
+	legacy := false
+	for i, f := range planned {
+		s := stated[i]
+		if f.Path != s.Path || f.Secret != s.Secret || f.User != s.User {
+			return false // a real change; replacement handled it elsewhere
+		}
+		switch {
+		case f.Mode.IsNull() && !s.Mode.IsNull() && s.Mode.ValueString() == secretFileLegacyMode:
+			legacy = true // the state's old default beside an omitted mode
+		case !f.Mode.IsNull() && s.Mode.IsNull() && f.Mode.ValueString() == secretFileLegacyMode:
+			// The reverse pairing (a configured 0644 over a state that has
+			// none) is a real value: the plan names 0644 and Update sends it
+			// whenever the machine is stopped. Nothing to converge.
+		}
+	}
+	return legacy
+}
+
 // blockAllows reports whether a packet to the block gets out under the
 // rules: the first rule matching the block decides, and no match lets it
 // out. Protocol-blind by design — the question is whether the block is
@@ -1989,6 +2024,30 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 				fail("Set machine egress failed", egressErr)
 				return
 			}
+		}
+	}
+	// The legacy-0644 convergence the mode leg promises: a file the state
+	// reports at the old cluster default 0644 where the plan omits the mode
+	// plans no replacement (secretFilesDifferOnlyByEmptyUser), but the mounted
+	// file stays group- and world-readable until the environment is re-sent
+	// with the provider's 0400 default. An update that reaches a machine
+	// settled at stopped re-sends it here, before any phase move — the
+	// environment RPC refuses a running machine, so one that stays up
+	// converges on the first update that finds it stopped, and a stop-update
+	// converges on the one after. EFI machines reject environment updates
+	// outright, so they are skipped. The trigger is exact: the state's 0644
+	// beside an omitted mode is the old default's shape, not a configured
+	// mode, and the re-sent set is otherwise identical to what the machine
+	// holds (every real environment change forces replacement).
+	if m.Phase == "stopped" && phaseSettled(m) && plan.Kind.ValueString() != "efi" &&
+		secretFilesLegacyModes(ctx, plan.SecretFiles, state.SecretFiles) {
+		next, envErr := r.client.SetMachineEnvironment(ctx, id, machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics))
+		if next != nil {
+			m = next
+		}
+		if envErr != nil {
+			fail("Set machine environment failed", envErr)
+			return
 		}
 	}
 	var phaseErr error

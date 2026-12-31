@@ -39,6 +39,8 @@ type machineUpdateClient struct {
 	phaseErr    error
 	resizeErr   error
 	egressErr   error
+	envErr      error
+	envs        []client.MachineEnvironment
 	transition  string
 	restored    *client.Machine
 	restoreErr  error
@@ -157,6 +159,19 @@ func (c *machineUpdateClient) ResizeMachine(context.Context, string, uint32, uin
 func (c *machineUpdateClient) SetMachineEgress(context.Context, string, string, *client.Egress) (*client.Machine, error) {
 	c.record("egress")
 	return nil, c.egressErr
+}
+
+// SetMachineEnvironment records the call and the environment it sent, so the
+// legacy-0644 convergence tests can assert what was re-landed.
+func (c *machineUpdateClient) SetMachineEnvironment(_ context.Context, _ string, env client.MachineEnvironment) (*client.Machine, error) {
+	c.record("environment")
+	c.envs = append(c.envs, env)
+	if c.envErr != nil {
+		return nil, c.envErr
+	}
+	m := *c.current
+	m.Inside = &client.Inside{}
+	return &m, nil
 }
 
 func machineUpdateModels(ctx context.Context, phase string) (machineModel, machineModel) {
