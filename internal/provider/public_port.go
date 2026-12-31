@@ -101,7 +101,7 @@ func (r *publicPortResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:    true,
 				ElementType: types.StringType,
 				Validators:  []validator.List{nonNullStringElements{}, eachString{cidrOrIP{}}},
-				Description: "Address blocks allowed to reach the port; empty means everyone.",
+				Description: "Address blocks allowed to reach the port; empty means everyone, as does omitting from.",
 			},
 		}),
 	}
@@ -273,7 +273,17 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 	// new machine, the old (possibly wider) list must not still decide who
 	// reaches it. A widening goes through the same order — it cannot open the
 	// old target, the re-point has not happened yet.
-	if !plan.From.Equal(state.From) {
+	//
+	// The trigger compares the PLAN with prior state, but only a decision
+	// the plan carries may fire AllowPort. `from` is Optional without
+	// UseStateForUnknown, so a configuration that omits from plans a NULL
+	// list while the state holds the old one — an omission, not a decided
+	// clear (an explicit from = [] in the configuration plans an empty
+	// list). Firing on the null would send the plan's empty list, which the
+	// cluster reads as "everyone may reach this port": an omitted attribute
+	// would silently open the port. An explicitly empty or changed plan
+	// list still fires.
+	if !plan.From.Equal(state.From) && !plan.From.IsNull() {
 		next, allowErr := r.client.AllowPort(ctx, id, from)
 		if next != nil {
 			p = next

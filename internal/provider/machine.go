@@ -1470,7 +1470,15 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	postCreateEnv := fork && !environmentEmpty(env)
 	runningCreate := !postCreateEnv && !forkClearsEnv && plan.Running.ValueBool()
 	m, err := r.client.CreateMachine(ctx, spec, runningCreate)
-	environmentConfirmed := !fork || environmentEmpty(env) || forkClearsEnv
+	// A forkClearsEnv create is confirmed only once its environment RPC has
+	// actually run: the clear is a SetMachineEnvironment call that has not
+	// happened yet at this point. Treating it as confirmed here would record
+	// the configured empty env on a failed create as if the point's captured
+	// variables had been cleared — exactly the inheritance the configuration
+	// refused — so the failure path falls through to the unconfirmed
+	// treatment below (all six inside attributes null) until
+	// applyCreateEnvironment sets confirmed on success.
+	environmentConfirmed := !fork || environmentEmpty(env) && !forkClearsEnv
 	if m != nil && err == nil && (postCreateEnv || forkClearsEnv || !plan.Running.ValueBool()) {
 		var confirmed bool
 		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv || forkClearsEnv)

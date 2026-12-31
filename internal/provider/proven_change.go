@@ -1508,6 +1508,19 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		rollback, err = r.capturePoint(ctx, state.MachineID.ValueString(),
 			provenForkName(nameBase, "-pc-rollback"), &record, pointDesc)
 		if err != nil {
+			// capturePoint may have appended the half-created point's id
+			// to the record (the cluster can return the point beside an
+			// error), and this path may have removed the previous apply's
+			// stale helpers just above. Those ids are the next apply's
+			// cleanup duties: they go to the state here, before the
+			// error — writeState is not yet in scope, and returning
+			// without it would strand them (the next apply would start
+			// from a state that names no leftovers and never remove
+			// them).
+			out.LeftoverForks = setOfStrings(ctx, record.ForkIDs, &resp.Diagnostics)
+			out.LeftoverDisks = setOfStrings(ctx, record.DiskIDs, &resp.Diagnostics)
+			out.LeftoverPoints = setOfStrings(ctx, record.PointIDs, &resp.Diagnostics)
+			resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 			resp.Diagnostics.AddError("Capture rollback point failed", err.Error())
 			return
 		}

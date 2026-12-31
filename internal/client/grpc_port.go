@@ -48,6 +48,12 @@ func (c *grpcClient) AllocatePort(ctx context.Context, spec PublicPortSpec) (*Pu
 	}
 	if len(spec.From) > 0 {
 		req.From = &machinepb.AddressBlocks{Blocks: spec.From}
+	} else {
+		// Same wrapper rule as AllowPort below: the cluster reads an omitted
+		// From and an explicit empty wrapper alike as "everyone may reach
+		// this port", so an empty configured from = [] must still travel as
+		// the wrapper, not as the unset field.
+		req.From = &machinepb.AddressBlocks{}
 	}
 	p, err := c.ports.Allocate(ctx, req)
 	if err != nil {
@@ -84,10 +90,15 @@ func (c *grpcClient) PointPort(ctx context.Context, id string, target *PortTarge
 
 func (c *grpcClient) AllowPort(ctx context.Context, id string, from []string) (*PublicPort, error) {
 	req := &portpb.AllowRequest{Port: id}
-	// Always send the wrapper, empty included: an omitted From is the
-	// proto's unset, which a server is free to read as "leave the allow-list
-	// alone" — the opposite of clearing it. An explicit empty wrapper says
-	// "nobody may reach this port".
+	// Always send the wrapper, empty included. Verified against the cluster
+	// (build d1c2a2fb, rules 16): Allow replaces the allow-list outright —
+	// an omitted From clears it exactly like an explicit empty wrapper, and
+	// an empty list means EVERYONE may reach the port (the console's own
+	// editor says "Leave empty to let everyone in", and the ingress datapath
+	// drops callers only when a non-empty list does not match). Sending the
+	// wrapper keeps the RPC explicit about the list it means, on this build
+	// and on any that ever reads an omitted wrapper as "leave the list
+	// alone".
 	req.From = &machinepb.AddressBlocks{Blocks: from}
 	return getOne(ctx, "allow public port", grpcCall(c.ports.Allow), req, toPort)
 }

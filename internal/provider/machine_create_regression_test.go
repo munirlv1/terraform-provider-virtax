@@ -589,3 +589,62 @@ func TestMachineCreateForkExplicitEmptyEnvSendsClearingRPC(t *testing.T) {
 		t.Fatalf("calls = %v, want the fork created stopped and cleared before its start", stub.calls)
 	}
 }
+
+// A fork whose configuration sets env = {} (forkClearsEnv) that fails after
+// CreateMachine returned — an injected stop or environment failure — must not
+// record the empty env in state: the clearing RPC never confirmed, so the
+// state must not claim the point's captured variables were cleared (or that
+// the fork holds its inherited Inside). The unconfirmed failure path nulls
+// every inside attribute; this pins env among them.
+func TestMachineCreateForkExplicitEmptyEnvFailureRecordsNullEnv(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name      string
+		configure func(*createCallClient)
+		wantCalls string
+	}{
+		{
+			name: "stop",
+			configure: func(c *createCallClient) {
+				c.stop = nil
+				c.stopErr = errors.New("injected stop failure")
+			},
+			wantCalls: "create,stop",
+		},
+		{
+			name: "environment",
+			configure: func(c *createCallClient) {
+				c.environment = nil
+				c.envErr = errors.New("injected environment failure")
+			},
+			wantCalls: "create,stop,environment",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := createMachinePlan(ctx, &client.Machine{
+				Kind: "oci", Phase: "running", WantedPhase: "running", CPUs: 2, MemoryBytes: 2048,
+				BootDiskID: "dsk_copy", FromPoint: "pnt_00000000000000000001",
+			})
+			plan.Env = types.MapValueMust(types.StringType, map[string]attr.Value{})
+			stub := createMachineStub()
+			tt.configure(stub)
+			got, resp, stateSet := runMachineCreateConfig(t, stub, plan, plan)
+			requirePartialCreateError(t, resp, "Create machine failed")
+			if !stateSet {
+				t.Fatal("Create left null state, want the created machine ID retained")
+			}
+			if got.ID.ValueString() != "mch_created" {
+				t.Fatalf("created ID = %q, want mch_created", got.ID.ValueString())
+			}
+			if strings.Join(stub.calls, ",") != tt.wantCalls {
+				t.Fatalf("calls = %v, want %s", stub.calls, tt.wantCalls)
+			}
+			if !got.Env.IsNull() {
+				t.Errorf("env = %v, want null: the clearing RPC never ran, so the failure must not record the configured empty env", got.Env)
+			}
+			if !got.EnvSecret.IsNull() || !got.EnvFrom.IsNull() || !got.SecretFiles.IsNull() {
+				t.Errorf("env_secret/env_from/secret_files = %v/%v/%v, want all null on the unconfirmed failure", got.EnvSecret, got.EnvFrom, got.SecretFiles)
+			}
+		})
+	}
+}

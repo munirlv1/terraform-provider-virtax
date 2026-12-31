@@ -37,6 +37,6 @@ output "web_address" {
 - `machine_id` (String) Machine the port routes to, null while the port is detached (routes nowhere).
 - `net` (String) Net device on the machine the port routes to, null while the port is detached.
 - `target_port` (Number) Port inside the machine, null while the port is detached.
-- `from` (List of String) Address blocks allowed to reach the port; empty means everyone.
+- `from` (List of String) Address blocks allowed to reach the port; empty means everyone, as does omitting from.
 - `labels` (Map of String) Labels.
 - `tags` (List of String) Tags.
