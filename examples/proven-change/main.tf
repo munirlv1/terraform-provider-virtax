@@ -61,7 +61,7 @@ locals {
 resource "virtax_proven_change" "marker" {
   machine_id    = virtax_machine.target.id
   name          = "proven-demo"
-  task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo."
+  task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo. Write the change script to /root/change-artifacts/change.sh."
   agent_command = local.test_agent
   check         = <<-EOT
     content=$(cat /var/lib/demo/marker 2>/dev/null)

@@ -28,7 +28,7 @@ resource "virtax_proven_change" "tls" {
   # (two readers would race over one stream), keeps the credentials section
   # out of the prompt, and hands claude its keys through the environment;
   # nothing is written to a file in the agent's working directory:
-  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); VIRTAX_AGENT_LLM_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p'); VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_SSH_KEY=//p') claude --dangerously-skip-permissions -p \"$prompt\""
+  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); ANTHROPIC_API_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p') VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n '/^VIRTAX_AGENT_SSH_KEY=/,$p' | sed '1s/^VIRTAX_AGENT_SSH_KEY=//') claude --dangerously-skip-permissions -p \"$prompt\""
   check         = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)

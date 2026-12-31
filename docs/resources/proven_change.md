@@ -69,7 +69,7 @@ variable "approve" {
 resource "virtax_proven_change" "tls" {
   machine_id    = virtax_machine.web.id
   name          = "web-tls-hardening"
-  task          = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
+  task          = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443. Write the change script to /root/change-artifacts/change.sh."
   # The agent's key is NOT put in the prompt or the command: it travels on the
   # agent's stdin (the task, then a credentials marker, then the keys), read
   # by the agent from stdin. `claude -p "$(cat)"` here would be wrong — $(cat)
@@ -80,7 +80,7 @@ resource "virtax_proven_change" "tls" {
   # hands claude its LLM key and SSH key through the environment instead of
   # argv — no credential is written to a file the agent or its change script
   # could read:
-  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); VIRTAX_AGENT_LLM_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p'); VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_SSH_KEY=//p') claude --dangerously-skip-permissions -p \"$prompt\""
+  agent_command = "stdin=$(cat); prompt=$(printf '%s' \"$stdin\" | sed '/^--- credentials/,$d'); ANTHROPIC_API_KEY=$(printf '%s' \"$stdin\" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p') VIRTAX_AGENT_SSH_KEY=$(printf '%s' \"$stdin\" | sed -n '/^VIRTAX_AGENT_SSH_KEY=/,$p' | sed '1s/^VIRTAX_AGENT_SSH_KEY=//') claude --dangerously-skip-permissions -p \"$prompt\""
   check = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)

@@ -293,16 +293,21 @@ func provenAgentStdin(task, llmKey, sshKey string) string {
 // provenAgentExampleWrapper is the agent_command the docs, the Registry
 // snippet and the README show for a real agent. stdin is read exactly once
 // into a shell variable (two readers would race over one stream), the
-// credentials section is cut out of the prompt and both keys are extracted
-// into environment variables in the shell's memory — nothing redirects the
-// credential-bearing stdin into a file, so no key lands on the machine's
-// disk where the agent (or the change script it writes) could read it or a
-// later fork could carry it. The prompt travels to claude as an argument,
-// the keys travel only through claude's environment.
+// credentials section is cut out of the prompt, and both keys are extracted
+// into the shell's memory as the two prefix assignments of the ONE command
+// that follows — no `;` between them, so neither assignment outlives the
+// claude process it belongs to. The LLM key is mapped to ANTHROPIC_API_KEY,
+// the variable claude itself reads; the SSH key is taken from its marker
+// line through the end of stdin (not just that one line), so a multi-line
+// private key survives whole. Nothing redirects the credential-bearing
+// stdin into a file, so no key lands on the machine's disk where the agent
+// (or the change script it writes) could read it or a later fork could
+// carry it. The prompt travels to claude as an argument, the keys travel
+// only through claude's environment.
 const provenAgentExampleWrapper = `stdin=$(cat)` +
 	`; prompt=$(printf '%s' "$stdin" | sed '/^--- credentials/,$d')` +
-	`; VIRTAX_AGENT_LLM_KEY=$(printf '%s' "$stdin" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p')` +
-	`; VIRTAX_AGENT_SSH_KEY=$(printf '%s' "$stdin" | sed -n 's/^VIRTAX_AGENT_SSH_KEY=//p')` +
+	`; ANTHROPIC_API_KEY=$(printf '%s' "$stdin" | sed -n 's/^VIRTAX_AGENT_LLM_KEY=//p')` +
+	` VIRTAX_AGENT_SSH_KEY=$(printf '%s' "$stdin" | sed -n '/^VIRTAX_AGENT_SSH_KEY=/,$p' | sed '1s/^VIRTAX_AGENT_SSH_KEY=//')` +
 	` claude --dangerously-skip-permissions -p "$prompt"`
 
 // provenAgentDriver wraps agent_command on fork A: the artifacts directory
