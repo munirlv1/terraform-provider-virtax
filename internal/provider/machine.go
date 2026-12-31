@@ -773,6 +773,22 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 			// case it stands in for — the value resolves at apply.
 			// validateReplacementPlanEnv does the create-time conversion
 			// the early checks need without element-level refusals.
+			//
+			// The same trade-off on a whole-attribute unknown env*
+			// collection: it reads empty here, so an EFI replacement
+			// whose environment is configured only through a value that
+			// depends on a resource made in the same apply is NOT
+			// refused at plan — the unknown resolves on the apply's own
+			// plan and Create refuses there, after the replace destroy
+			// has already removed the old machine. Refusing the plan
+			// instead would also refuse the replacements Terraform must
+			// make (the whole attribute resolves the moment the
+			// dependency does), and there is no way at plan to tell that
+			// case from a typo'd env on a plain EFI replacement. The
+			// trade-off is documented in docs/resources/machine.md
+			// (env attribute): resolve the dependency before replacing,
+			// or apply in two steps, when an apply-after-destroy failure
+			// would be costly.
 			env := validateReplacementPlanEnv(ctx, plan, &resp.Diagnostics)
 			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, replacementPlanUnknowns...)
 			validateNonOCICreate(plan, env, &resp.Diagnostics)
@@ -1053,7 +1069,17 @@ func secretFileObjectType() attr.Type {
 // env literal gets (an empty value): the collection keeps an entry, so the
 // only consumers — the "is any environment configured" checks — see the
 // environment as configured either way. A whole-attribute unknown still
-// reads empty here, as before: nothing is configured. Shape errors that
+// reads empty here, as before: nothing is configured. That is the accepted
+// trade-off, not an oversight — an EFI replacement whose environment is
+// configured only through a whole-attribute unknown (a value that depends
+// on a resource made in the same apply) is NOT refused at plan; the
+// unknown resolves on the apply's own plan and Create refuses there,
+// after the replace destroy has already removed the old machine. Refusing
+// the plan instead would also refuse the replacements Terraform must make
+// (see the carve-out on replacementPlanUnknowns), and no plan-time check
+// can tell that case from a plain typo'd environment on an EFI
+// replacement. The trade-off is documented in docs/resources/machine.md
+// (env attribute). Shape errors that
 // hold at plan regardless of resolution — a null element, a KNOWN
 // reference that already reads malformed — are still reported, so an
 // impossible value fails before the replace destroy. No placeholder
