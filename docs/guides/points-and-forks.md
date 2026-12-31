@@ -15,7 +15,9 @@ the behaviour you need to plan around. Its original verification against the
 provider and virtax 0.1.23 in December 2026 was author-reported; no logs or
 other artifacts are retained. The current tree was author-reported green
 on the full live acceptance suite against virtax 0.1.29 on 2026-12-31
-(all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active), including the fork-import adoption
+(all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active) — the build the
+provider names as verified; 0.1.26 and older are warned about at
+configure time — including the fork-import adoption
 described below.
 
 ## Capture happens once, at create

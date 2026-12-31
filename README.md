@@ -3,8 +3,9 @@
 > **Unofficial community provider.** Not affiliated with, endorsed by, or
 > produced by virtax's developers; "virtax" is used to describe what the
 > provider manages. It tracks the cluster's public control API and is
-> verified against virtax **0.1.29** (older clusters warn at configure
-> time). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> verified against virtax **0.1.29** (clusters older than 0.1.26 warn at
+> configure time; 0.1.26–0.1.28 configure silently but are not what the
+> live runs verified). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
 
@@ -181,8 +182,9 @@ objects by `id` or by `name`.
 
 Prerequisite: a running virtax cluster you can reach, with an API key
 (`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
-The provider is verified against virtax **0.1.29**; older clusters warn at
-configure time.
+The provider is verified against virtax **0.1.29**; clusters older than
+**0.1.26** warn at configure time (0.1.26–0.1.28 configure without a
+warning, but the verified live runs were on 0.1.29).
 
 ```hcl
 terraform {

@@ -85,8 +85,8 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 		machines:   map[string]*clusterpb.Placed{},
 		points:     map[string]*machinepb.Point{},
 		registries: map[string]*machinepb.RegistryCredential{},
-		version:    "0.1.26",
-		rules:      14,
+		version:    "0.1.29",
+		rules:      16,
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -48,9 +48,11 @@ func (v *versionFake) Version(ctx context.Context, req *clusterctlpb.VersionRequ
 func TestConfigureClusterVersionWarnings(t *testing.T) {
 	t.Setenv("VIRTAX_API_KEY", "k")
 
-	// A cluster at the verified build: no old-build warning, but the
-	// identity line is there.
-	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.26", 14, false))
+	// A cluster at the verified build (0.1.29) and one at the warning
+	// threshold (0.1.26): no old-build warning, but the identity line is
+	// there. The threshold stays below the verified build — see the
+	// minimumClusterBuild comment — so both shapes are pinned.
+	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.29", 16, false))
 	diags, client := configureProvider(t, map[string]any{})
 	if client == nil {
 		t.Fatalf("configure against the version fake errored: %s", diags)
@@ -61,6 +63,17 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 	if hasWarning(diags, "older than what this provider is verified against") {
 		t.Errorf("diags = %s, want no old-build warning at the verified build", diags)
 	}
+	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.26", 14, false))
+	diags, client = configureProvider(t, map[string]any{})
+	if client == nil {
+		t.Fatalf("configure against the version fake errored: %s", diags)
+	}
+	if !hasWarning(diags, "Cluster identity") {
+		t.Fatalf("diags = %s, want the Cluster identity line", diags)
+	}
+	if hasWarning(diags, "older than what this provider is verified against") {
+		t.Errorf("diags = %s, want no old-build warning at the warning threshold", diags)
+	}
 
 	// An older build warns.
 	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.20", 14, false))
@@ -70,7 +83,7 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 	}
 
 	// A raise in progress warns.
-	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.26", 14, true))
+	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.29", 16, true))
 	diags, _ = configureProvider(t, map[string]any{})
 	if !hasWarning(diags, "mid-upgrade") {
 		t.Fatalf("diags = %s, want the mid-upgrade warning", diags)

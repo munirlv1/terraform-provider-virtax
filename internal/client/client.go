@@ -443,7 +443,7 @@ type Client interface {
 }
 
 // ClusterVersion is the cluster's answer to Version: the build string
-// ("0.1.26"), the rules the cluster applies changes by, and, while some
+// ("0.1.29"), the rules the cluster applies changes by, and, while some
 // node holds a raise back, that raise.
 type ClusterVersion struct {
 	Build     string

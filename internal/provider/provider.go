@@ -20,6 +20,11 @@ import (
 
 // minimumClusterBuild is the virtax build this provider is verified
 // against: a cluster reporting an older build gets a Configure warning.
+// The verified build is 0.1.29 (rules 16); the warning threshold stays at
+// 0.1.26 because the 0.1.27/0.1.28 changes the provider's create and
+// replace paths lean on landed by 0.1.26+ behavior, not on a verified
+// 0.1.26 run — anything below 0.1.26 predates rules the provider's own
+// tests assume and gets the warning.
 const minimumClusterBuild = "0.1.26"
 
 type virtaxProvider struct {
