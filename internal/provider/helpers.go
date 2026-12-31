@@ -73,6 +73,17 @@ func emptyString(v types.String) bool {
 	return v.IsNull() || v.IsUnknown() || v.ValueString() == ""
 }
 
+// unknownString, unknownInt64 and unknownBool report a value Terraform has
+// not resolved at apply time. Sending one as its zero value would
+// misrepresent the configuration — an unknown users list would authorize a
+// key for any user, an unknown port would point the host at port 0 — so
+// every apply-side conversion refuses them instead.
+func unknownString(v types.String) bool { return v.IsUnknown() }
+
+func unknownInt64(v types.Int64) bool { return v.IsUnknown() }
+
+func unknownBool(v types.Bool) bool { return v.IsUnknown() }
+
 func optionalString(v string) types.String {
 	if v == "" {
 		return types.StringNull()
@@ -189,13 +200,28 @@ func (adoptOriginWhenEmpty) PlanModifyString(_ context.Context, req planmodifier
 // keepStateUnlessConfigured keeps a computed value in state when the
 // configuration leaves it unset, so imports and reads of computed attributes
 // do not produce a perpetual diff. A configured value passes through so the
-// resource's update handler can grow/resize it.
+// resource's update handler can grow/resize it. On a replacement the prior
+// object's value must NOT carry over: the create request would pin the old
+// kind/size/ceiling/pin instead of inheriting or defaulting, so the raw null
+// state (a create, whatever the prior object was) leaves the plan alone.
+// An attribute the cluster has no value for (a detached host's port) imports
+// as null into a non-null raw state: keeping that null is what makes the
+// post-import plan converge.
 type keepStateUnlessConfigured struct{}
 
+func (keepStateUnlessConfigured) Description(context.Context) string {
+	return "Keep the prior state value unless the configuration sets one; never on a replacement."
+}
+
 // defaultWhenNew gives an optional+computed attribute its default only when
-// the resource is new. A static default also applies on update, where a value
-// the cluster chose (a fork's size or kind, an imported pinned or running
-// flag) must survive.
+// the resource is being created: on a brand-new resource and on a
+// replacement, whose create request runs with a null raw state. A static
+// default also applies on update, where a value the cluster chose (a fork's
+// size or kind, an imported pinned or running flag) must survive. An import
+// refresh plans against a raw state that only holds the id: giving the
+// default there would contradict the read-back that fills the attribute
+// from the cluster, and a detached host's null port would plan an update
+// to 80.
 type defaultWhenNew struct {
 	stringValue string
 	int64Value  int64
@@ -203,7 +229,7 @@ type defaultWhenNew struct {
 }
 
 func (d defaultWhenNew) Description(context.Context) string {
-	return "Give the default when the resource is new; keep the prior value on update."
+	return "Give the default when the resource is created; keep the prior or read value otherwise."
 }
 
 func (d defaultWhenNew) MarkdownDescription(ctx context.Context) string {
@@ -211,25 +237,21 @@ func (d defaultWhenNew) MarkdownDescription(ctx context.Context) string {
 }
 
 func (d defaultWhenNew) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.StringValue(d.stringValue)
 	}
 }
 
 func (d defaultWhenNew) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.Int64Value(d.int64Value)
 	}
 }
 
 func (d defaultWhenNew) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsNull() && req.StateValue.IsNull() {
+	if req.ConfigValue.IsNull() && req.StateValue.IsNull() && req.State.Raw.IsNull() {
 		resp.PlanValue = types.BoolValue(d.boolValue)
 	}
-}
-
-func (keepStateUnlessConfigured) Description(context.Context) string {
-	return "Keep the prior state value unless the configuration sets one."
 }
 
 func (keepStateUnlessConfigured) MarkdownDescription(ctx context.Context) string {
@@ -237,19 +259,43 @@ func (keepStateUnlessConfigured) MarkdownDescription(ctx context.Context) string
 }
 
 func (keepStateUnlessConfigured) PlanModifyInt64(_ context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	// Unknown planned over null state on an existing object: the cluster has
+	// no value for this attribute (a detached host's port is null). Keeping
+	// the null is what makes the plan converge instead of re-asking.
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
 
 func (keepStateUnlessConfigured) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.ConfigValue.IsNull() && !req.StateValue.IsNull() {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.StateValue.IsNull() && !req.State.Raw.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	if req.PlanValue.IsUnknown() && !req.State.Raw.IsNull() {
 		resp.PlanValue = req.StateValue
 	}
 }
@@ -505,8 +551,8 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 					continue
 				}
 			case "mode":
-				// An omitted mode is the cluster's 0644 default; a cluster
-				// that reports that default back must not read as a change.
+				// An omitted mode sends the provider's 0400 default; a cluster
+				// that reports the sent mode back must not read as a change.
 				if pOK && sOK && (pStr.IsNull() || sStr.IsNull()) &&
 					(!pStr.IsNull() && pStr.ValueString() == secretFileDefaultMode ||
 						!sStr.IsNull() && sStr.ValueString() == secretFileDefaultMode) {
@@ -519,9 +565,12 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 	return true
 }
 
-// secretFileDefaultMode is what the cluster uses for a secret file whose mode
-// is omitted, per its API documentation (0644 unless given).
-const secretFileDefaultMode = "0644"
+// secretFileDefaultMode is the mode the provider sends for a secret file
+// whose configuration omits one: 0400, owner read-only. The cluster's own
+// default (0644) lets every user on the machine read the secret, so the
+// provider names the mode explicitly instead. A cluster that reports this
+// mode back is kept equal to an omitted mode and plans no replacement.
+const secretFileDefaultMode = "0400"
 
 // emptyUserValue reports whether a secret file's user is no user at all:
 // absent, or configured empty. An unknown value is not one.
@@ -554,6 +603,29 @@ func namePtr(v types.String) *string {
 	return &name
 }
 
+// applyDescribed merges the plan's described fields onto a fresh remote
+// object: the plan's name (when configured) and its label/tag map win, the
+// cluster's current values fill everything the plan left unset. An update
+// built only from the plan would resend labels someone removed out of band
+// and revert a rename made after the plan; merged, the update carries what
+// the object actually holds plus what the configuration changed.
+func applyDescribed(fresh *client.Described, from client.Described) *client.Described {
+	if from.Name != nil {
+		fresh.Name = from.Name
+	}
+	if from.Labels != nil {
+		fresh.Labels = from.Labels
+	} else if fresh.Labels == nil {
+		fresh.Labels = map[string]string{}
+	}
+	if from.Tags != nil {
+		fresh.Tags = from.Tags
+	} else if fresh.Tags == nil {
+		fresh.Tags = []string{}
+	}
+	return fresh
+}
+
 func labelsValue(ctx context.Context, labels map[string]string) types.Map {
 	if len(labels) == 0 {
 		return types.MapNull(types.StringType)
@@ -571,7 +643,15 @@ func listValue(values []string) types.List {
 }
 
 func listStrings(ctx context.Context, list types.List, diags *diag.Diagnostics) []string {
-	if list.IsNull() || list.IsUnknown() {
+	if list.IsNull() {
+		return nil
+	}
+	if list.IsUnknown() {
+		// An unknown list must never read as empty: for ssh_key users an
+		// empty list means "any user", a meaning the configuration did not
+		// ask for.
+		diags.AddAttributeError(path.Empty(), "Unresolved list value",
+			"The list must be known before this RPC; it was not sent.")
 		return nil
 	}
 	var out []string
@@ -768,6 +848,128 @@ func (nonNullStringElements) ValidateMap(_ context.Context, req validator.MapReq
 	}
 }
 
+// eachMapValue runs a string validator on every known value of a map. Null
+// elements are nonNullStringElements' report, unknown ones are apply's.
+type eachMapValue struct{ inner validator.String }
+
+func (v eachMapValue) Description(_ context.Context) string {
+	return v.inner.Description(context.Background())
+}
+
+func (v eachMapValue) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (v eachMapValue) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key, element := range req.ConfigValue.Elements() {
+		s, ok := element.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		innerResp := &validator.StringResponse{}
+		v.inner.ValidateString(context.Background(),
+			validator.StringRequest{ConfigValue: s, Path: req.Path.AtMapKey(key)}, innerResp)
+		resp.Diagnostics.Append(innerResp.Diagnostics...)
+	}
+}
+
+// secretRefFormat requires the STORE/SECRET shape the environment builder
+// parses at apply, so a malformed reference fails at plan instead.
+type secretRefFormat struct{}
+
+func (secretRefFormat) Description(_ context.Context) string {
+	return "must be STORE/SECRET"
+}
+
+func (v secretRefFormat) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretRefFormat) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if _, err := parseSecretRef(req.ConfigValue.ValueString()); err != nil {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret reference", err.Error())
+	}
+}
+
+// absolutePath rejects a relative secret-file path. The cluster mounts files
+// by absolute path; a relative one fails at apply, after a replacement has
+// already destroyed the replaced machine.
+type absolutePath struct{}
+
+func (absolutePath) Description(_ context.Context) string {
+	return "must be an absolute path"
+}
+
+func (v absolutePath) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (absolutePath) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if !strings.HasPrefix(value, "/") {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret file path",
+			fmt.Sprintf("%q is not an absolute path: it must start with \"/\", e.g. /run/secrets/db.", value))
+	}
+}
+
+// secretFileUser rejects a user carrying stray whitespace: an empty value is
+// the cluster's no-user and stays legal, but " app" or "app " names nobody.
+type secretFileUser struct{}
+
+func (secretFileUser) Description(_ context.Context) string {
+	return "must not have leading or trailing spaces"
+}
+
+func (v secretFileUser) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretFileUser) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if value != "" && value != strings.TrimSpace(value) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid secret file user",
+			fmt.Sprintf("%q has leading or trailing spaces and names no user; write the user plainly, or omit user (or write \"\") for the cluster's no-user.", value))
+	}
+}
+
+// secretFilesList rejects two files mounted at one path: the cluster would
+// mount both and only one wins, silently.
+type secretFilesList struct{}
+
+func (secretFilesList) Description(_ context.Context) string {
+	return "must not mount two secrets at one path"
+}
+
+func (v secretFilesList) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (secretFilesList) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	seen := map[string]int{}
+	for i, element := range req.ConfigValue.Elements() {
+		obj, ok := element.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue
+		}
+		p, ok := obj.Attributes()["path"].(types.String)
+		if !ok || p.IsNull() || p.IsUnknown() {
+			continue
+		}
+		if first, dup := seen[p.ValueString()]; dup {
+			resp.Diagnostics.AddAttributeError(req.Path.AtListIndex(i).AtName("path"),
+				"Duplicate secret file path",
+				fmt.Sprintf("two secret files are mounted at %s (elements %d and %d); the cluster keeps one. Give each file its own path.", p.ValueString(), first, i))
+			continue
+		}
+		seen[p.ValueString()] = i
+	}
+}
+
 // oneOfString validates that a string attribute is one of the allowed values.
 type oneOfString []string
 
@@ -823,6 +1025,26 @@ func (v nonEmptyString) ValidateString(_ context.Context, req validator.StringRe
 
 // intBetween validates that an integer attribute is within [low, high].
 type intBetween struct{ low, high int64 }
+
+// intAtLeast validates that an integer attribute is at least low. Used for
+// the provider's timeouts: a negative value is a typo, not the default.
+type intAtLeast struct{ low int64 }
+
+func (a intAtLeast) Description(_ context.Context) string {
+	return fmt.Sprintf("must be at least %d", a.low)
+}
+
+func (a intAtLeast) MarkdownDescription(ctx context.Context) string { return a.Description(ctx) }
+
+func (a intAtLeast) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if v := req.ConfigValue.ValueInt64(); v < a.low {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid value",
+			fmt.Sprintf("must be at least %d, got %d.", a.low, v))
+	}
+}
 
 func (b intBetween) Description(_ context.Context) string {
 	return fmt.Sprintf("must be between %d and %d", b.low, b.high)
@@ -976,8 +1198,19 @@ func (httpsURL) ValidateString(_ context.Context, req validator.StringRequest, r
 	u, err := url.Parse(value)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid image URL",
-			fmt.Sprintf("%q is not an https:// URL: the raw image source must be fetched over HTTPS, as in https://example.com/boot.qcow2.", value))
+			fmt.Sprintf("%s is not an https:// URL: the raw image source must be fetched over HTTPS, as in https://example.com/boot.qcow2.", redactUserInfo(value)))
 	}
+}
+
+// redactUserInfo hides any user:password@ userinfo in a URL so an error that
+// quotes it back does not leak the credentials into a log.
+func redactUserInfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = url.User("***")
+	return u.String()
 }
 
 // noPrivateKey rejects key material that looks like a private key. A public

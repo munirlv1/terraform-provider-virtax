@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -455,12 +458,24 @@ type secretEdgeSSHClient struct {
 	authorizeErr error
 	authorized   *client.SSHKey
 	held         []*client.SSHKey
+	heldErr      error
+	revokeErr    error
+	revoked      []string
+}
+
+func (c *secretEdgeSSHClient) RevokeSSHKey(_ context.Context, gateway, id string) error {
+	c.calls = append(c.calls, "revoke:"+gateway+":"+id)
+	if c.revokeErr != nil {
+		return c.revokeErr
+	}
+	c.revoked = append(c.revoked, id)
+	return nil
 }
 
 func (c *secretEdgeSSHClient) AuthorizeSSHKey(_ context.Context, gateway, key string, users []string, d client.Described) (*client.SSHKey, error) {
 	c.calls = append(c.calls, "authorize:"+gateway+":"+key+":"+strings.Join(users, ",")+":"+secretEdgeStringValue(d.Name))
 	if c.authorizeErr != nil {
-		return nil, c.authorizeErr
+		return c.authorized, c.authorizeErr
 	}
 	if c.authorized != nil {
 		return c.authorized, nil
@@ -470,6 +485,9 @@ func (c *secretEdgeSSHClient) AuthorizeSSHKey(_ context.Context, gateway, key st
 
 func (c *secretEdgeSSHClient) GetSSHKey(_ context.Context, gateway, idOrKey string) ([]*client.SSHKey, error) {
 	c.calls = append(c.calls, "get:"+gateway+":"+idOrKey)
+	if c.heldErr != nil {
+		return nil, c.heldErr
+	}
 	return c.held, nil
 }
 
@@ -517,6 +535,27 @@ func secretEdgeRunSSHCreate(t *testing.T, r *sshKeyResource, plan sshKeyModel) *
 		Raw:    tftypes.NewValue(sch.Type().TerraformType(ctx), nil),
 	}}
 	r.Create(ctx, resource.CreateRequest{
+		Config: tfsdk.Config{Schema: sch, Raw: planned.Raw},
+		Plan:   planned,
+	}, resp)
+	return resp
+}
+
+// secretEdgeRunSSHUpdate drives Update the way secretEdgeRunSSHCreate drives
+// Create: the Update path's authorize behaves like create's, with adoption.
+func secretEdgeRunSSHUpdate(t *testing.T, r *sshKeyResource, plan sshKeyModel) *resource.UpdateResponse {
+	t.Helper()
+	ctx := context.Background()
+	sch := schemaOf(t, r)
+	planned := tfsdk.Plan{Schema: sch}
+	if diags := planned.Set(ctx, plan); diags.HasError() {
+		t.Fatalf("plan: %v", diags)
+	}
+	resp := &resource.UpdateResponse{State: tfsdk.State{
+		Schema: sch,
+		Raw:    tftypes.NewValue(sch.Type().TerraformType(ctx), nil),
+	}}
+	r.Update(ctx, resource.UpdateRequest{
 		Config: tfsdk.Config{Schema: sch, Raw: planned.Raw},
 		Plan:   planned,
 	}, resp)
@@ -707,5 +746,109 @@ func TestSecretEdgeSSHLookupStaysAtConfiguredGateway(t *testing.T) {
 	}
 	if !reflect.DeepEqual(stub.calls, []string{"get:gtw_a:shk_a"}) {
 		t.Fatalf("RPCs = %v, want only gateway-scoped ID lookup", stub.calls)
+	}
+}
+
+// An authorize that errored *after* the cluster created the key must not
+// orphan that key: it is revoked before the error is reported, so a retry
+// starts from a gateway that holds no half-made grant. When the revoke
+// itself fails, the error names the key and the gateway to clean up.
+func TestSecretEdgeSSHAuthorizeFailureRevokesMadeKey(t *testing.T) {
+	const key = "ssh-ed25519 AAAA orphan-test"
+	run := func(t *testing.T, revokeErr error) (*diag.Diagnostics, *secretEdgeSSHClient) {
+		t.Helper()
+		stub := &secretEdgeSSHClient{
+			authorizeErr: errors.New("authorize accepted, but the answer was lost"),
+			authorized:   &client.SSHKey{ID: "shk_halfmade", Gateway: "gtw_a", Key: key},
+			revokeErr:    revokeErr,
+		}
+		r := &sshKeyResource{baseResource: baseResource{client: stub}}
+		resp := secretEdgeRunSSHCreate(t, r, secretEdgeSSHPlan(key, []string{"deploy"}, types.StringValue("deploy")))
+		return &resp.Diagnostics, stub
+	}
+
+	t.Run("revoke succeeds", func(t *testing.T) {
+		diags, stub := run(t, nil)
+		if !diags.HasError() {
+			t.Fatal("create reported no error, want the authorize failure")
+		}
+		if !slices.Contains(stub.calls, "revoke:gtw_a:shk_halfmade") {
+			t.Fatalf("RPCs = %v, want the half-made key revoked", stub.calls)
+		}
+		summary := diags.Errors()[0].Detail()
+		if !strings.Contains(summary, "revoked") {
+			t.Errorf("error detail = %q, want it to say the made key was revoked", summary)
+		}
+	})
+
+	t.Run("revoke fails", func(t *testing.T) {
+		diags, _ := run(t, errors.New("gateway busy"))
+		if !diags.HasError() {
+			t.Fatal("create reported no error, want the authorize failure")
+		}
+		summary := diags.Errors()[0].Detail()
+		if !strings.Contains(summary, "shk_halfmade") || !strings.Contains(summary, "gtw_a") {
+			t.Errorf("error detail = %q, want it to name the orphaned key and gateway", summary)
+		}
+	})
+}
+
+// A plain authorize failure (the cluster created nothing) revokes nothing:
+// there is no key to clean up, and the error is the plain one.
+func TestSecretEdgeSSHAuthorizePlainFailureRevokesNothing(t *testing.T) {
+	const key = "ssh-ed25519 AAAA plain-fail"
+	stub := &secretEdgeSSHClient{authorizeErr: errors.New("refused: bad key")}
+	stub.authorized = nil
+	r := &sshKeyResource{baseResource: baseResource{client: stub}}
+	resp := secretEdgeRunSSHCreate(t, r, secretEdgeSSHPlan(key, []string{"deploy"}, types.StringValue("deploy")))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("create reported no error, want the authorize failure")
+	}
+	if slices.Contains(stub.calls, "revoke:gtw_a:shk_halfmade") || len(stub.revoked) != 0 {
+		t.Errorf("RPCs = %v, want no revoke on a plain failure", stub.calls)
+	}
+}
+
+// The Update path adopts a duplicate key out of the gateway; when that key
+// was revoked out of band between plan and apply, the lookup answers
+// NotFound — the error names the situation, not a retry loop, and never
+// echoes the key text back.
+func TestSecretEdgeSSHUpdateOldKeyMissingOutOfBand(t *testing.T) {
+	const key = "ssh-ed25519 AAAA out-of-band"
+	stub := &secretEdgeSSHClient{
+		authorizeErr: secretEdgeDuplicateError(t),                       // gateway says: already there
+		heldErr:      fmt.Errorf("get ssh key: %w", client.ErrNotFound), // ...but the key is gone now
+	}
+	r := &sshKeyResource{baseResource: baseResource{client: stub}}
+	resp := secretEdgeRunSSHUpdate(t, r, secretEdgeSSHPlan(key, []string{"deploy"}, types.StringValue("deploy")))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("update reported no error, want the missing-key failure")
+	}
+	detail := resp.Diagnostics.Errors()[0].Detail()
+	if strings.Contains(detail, key) {
+		t.Errorf("error detail echoes the key text: %q", detail)
+	}
+	if !strings.Contains(detail, "revoked out of band") {
+		t.Errorf("error detail = %q, want it to name the out-of-band revocation", detail)
+	}
+}
+
+// The find error never carries the public key text: an error quoting a
+// (possibly private-adjacent) key material would land in CI logs.
+func TestSecretEdgeSSHFindErrorHoldsNoKeyText(t *testing.T) {
+	const key = "ssh-ed25519 AAAA secret-material"
+	stub := &secretEdgeSSHClient{held: []*client.SSHKey{
+		{ID: "shk_a", Gateway: "gtw_a", Key: key},
+		{ID: "shk_b", Gateway: "gtw_a", Key: key},
+	}}
+	r := &sshKeyResource{baseResource: baseResource{client: stub}}
+	state := secretEdgeSSHPlan(key, nil, types.StringNull())
+	state.ID = types.StringValue("shk_a")
+	_, err := r.find(context.Background(), state)
+	if err == nil {
+		t.Fatal("find over two matching keys reported no error")
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Errorf("find error echoes the key text: %q", err)
 	}
 }

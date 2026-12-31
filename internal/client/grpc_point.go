@@ -43,11 +43,12 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 	if err != nil {
 		return nil, wrap("capture point", err)
 	}
-	// Keep the captured point on a readiness error so the provider can
-	// still record its ID in state and destroy can clean it up.
-	created, err := toPoint(p)
-	if err != nil {
-		return nil, err
+	// Keep the captured point on a readiness error or a translation error
+	// so the provider can still record its ID in state and destroy can
+	// clean it up.
+	created, terr := toPoint(p)
+	if terr != nil {
+		return created, fmt.Errorf("point %s: %w", p.GetId(), terr)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, c.waitTimeout)
 	defer cancel()
@@ -57,9 +58,9 @@ func (c *grpcClient) CapturePoint(ctx context.Context, machineID string, d Descr
 	if err != nil {
 		return created, wrap("wait for point ready", err)
 	}
-	out, err := toPoint(ready)
-	if err != nil {
-		return nil, err
+	out, terr := toPoint(ready)
+	if terr != nil {
+		return out, fmt.Errorf("point %s: %w", ready.GetId(), terr)
 	}
 	if out.Failed != "" {
 		return out, fmt.Errorf("point %s can never become ready: %s", out.ID, out.Failed)

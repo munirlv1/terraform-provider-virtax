@@ -24,8 +24,11 @@ gofmt -l .   # expect no output
 Unit tests need no cluster and no credentials: resources run against an
 in-memory fake of the control API
 ([`internal/provider/fake_cluster_test.go`](internal/provider/fake_cluster_test.go)),
-with full CRUD/import lifecycles for network, disk, and machine in
-[`internal/provider/integration_test.go`](internal/provider/integration_test.go).
+with full CRUD/import lifecycles for network, disk, machine, and registry
+credential in
+[`internal/provider/integration_test.go`](internal/provider/integration_test.go)
+and
+[`internal/provider/registry_credential_integration_test.go`](internal/provider/registry_credential_integration_test.go).
 CI runs on pushes to `main` and
 pull requests: formatting, build, vet, unit tests, lint, govulncheck, and
 the provider binary build — every check blocking.
@@ -113,9 +116,11 @@ Resource, data-source, and guide pages carry YAML frontmatter with
 `page_title` and `description`, plus a `subcategory` grouping pages in the
 Registry navigation (Machines, Networking, Storage, Secrets, Access; guides use
 Guides). The provider index (`docs/index.md`) is the exception: it has no
-`subcategory`. Resource and data-source pages have an `Example Usage` section
+`subcategory` but does carry frontmatter with the provider's description.
+Resource and data-source pages have an `Example Usage` section
 and a `Schema` section, and
-resource pages document their import id format in an `Import` section.
+resource pages document their import id format in an `Import` section
+(`virtax_proven_change` documents there why it cannot be imported).
 
 Keep the docs pages and the schema descriptions in `internal/provider/` in
 sync: the schema descriptions are the source for what an attribute does, and

@@ -22,6 +22,24 @@ back to public-key text when no ID is stored, and verifies the returned ID. It
 refreshes `id`, `fingerprint`, `users` and `name` from the cluster, so a key
 revoked with `vx gateway revoke` drops from state and the next plan recreates it.
 
+### The revoke-first window
+
+A replacement (`users` or `name` changed, or a new key text) destroys the old
+resource before creating the new one. Between that destroy's revoke and the
+new authorize, the key does not sign in — a deploy that lands in the window
+fails. Two mitigations:
+
+- **Authorize the replacement first, then remove the old resource.** Add the
+  new `virtax_ssh_key`, apply, and only then drop the old one from the
+  configuration: the two keys coexist for one apply (a gateway keeps keys
+  keyed by material, and different text is a different key).
+- **Same key text, new metadata** (`users`/`name` changed): the cluster
+  cannot update a key in place — the replacement is the only path. Revoke
+  first is still a window; schedule it like any access change.
+
+Destroy itself revokes from the stored ID without a lookup, so a destroy of
+a key already revoked out of band succeeds (not-found is a deleted resource).
+
 ## Example Usage
 
 ```terraform
@@ -42,7 +60,7 @@ resource "virtax_ssh_key" "deploy" {
 
 ### Optional
 
-- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement. Omitting `users` later does not revoke users on the cluster: on an Optional+Computed attribute, an omission keeps the value the resource already holds (the old users stay authorized and stay in state). To sign nobody in but yourself, set the list you want.
+- `users` (List of String) Users inside the machine the key may sign in as; omit for any. The cluster fixes these when the key is authorized, so changing them forces replacement. Omitting `users` later does not revoke users on the cluster: on an Optional+Computed attribute, an omission keeps the value the resource already holds (the old users stay authorized and stay in state). To sign nobody in but yourself, set the list you want. **`users = []` is not "any user":** an explicitly empty list authorizes the key for no one, while an omission means anyone may sign in — write the users you mean.
 - `name` (String) What to call the key. As with `users`, fixed when the key is authorized; changing it forces replacement. `name = ""` is the cluster's no-name and is kept in state.
 
 ### Read-Only

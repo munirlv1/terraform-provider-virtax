@@ -86,7 +86,10 @@ func TestDiskUpdateRejectsImmutableSourceBeforeRPC(t *testing.T) {
 			case "image":
 				prior.Image, plan.Image = tt.state, tt.plan
 			}
-			stub := &immutableDiskClient{partialDiskClient: partialDiskClient{updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true}}}
+			stub := &immutableDiskClient{partialDiskClient: partialDiskClient{
+				fresh:   &client.Disk{ID: "dsk_1", Name: "old", SizeBytes: 100, Ready: true},
+				updated: &client.Disk{ID: "dsk_1", Name: "new", SizeBytes: 100, Ready: true},
+			}}
 			_, resp := runPartialUpdate(t, &diskResource{}, stub, prior, plan)
 			converges := tt.name == "null and empty converge" || tt.name == "empty and null converge"
 			if converges {

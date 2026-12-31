@@ -9,8 +9,15 @@ description: |-
 
 A sign-in for a registry of private images. The password is not held here: it
 points at a secret in a `virtax_secret_store`; this resource stores only the
-reference, not the password. The secret store itself retains configured values
+reference, not the password. The store itself retains configured values
 in Terraform state, so protect that state.
+
+Ordering with private images: the credential must exist before a disk or
+machine that pulls a private image from its registry applies. In one
+configuration that order follows from `image = "ghcr.io/..."` plus the
+credential resource; when the pull happens in another configuration or
+module, make it explicit — the machine/disk resource takes
+`depends_on = [virtax_registry_credential.ghcr]`.
 
 ## Example Usage
 
@@ -31,7 +38,11 @@ resource "virtax_registry_credential" "ghcr" {
 - `registry` (String) Registry as its images' names begin, e.g. `ghcr.io`. Forces replacement when changed.
 - `username` (String) The user to sign in as. The cluster requires one, so an empty value is rejected at plan time, or at apply when the value was not known at plan and resolves to empty (the API treats an empty username as a missing field).
 - `secret_store` (String) ID of the store that holds the password secret.
-- `secret_name` (String) Name of the password secret in that store.
+- `secret_name` (String) Name of the password secret in that store. Changing
+  it (or `secret_store`) updates in place; the password is resolved from the
+  store at sign-in time, so the rename window in the
+  [secret store docs](secret_store.md#renaming-a-secret-two-applies) applies:
+  keep the old name resolvable until this resource points at the new one.
 
 ### Optional
 

@@ -2,17 +2,21 @@
 # not a real one. The agent_command below is a deterministic shell script
 # that always writes the same change.sh, so this stack's apply 1 proves
 # without an LLM, without a key, and without the network. Swap agent_command
-# for a real agent (claude -p "$(cat)" or similar) and set
+# for a real agent that reads its stdin — the task first, then a
+# "--- credentials" marker line, then the keys on their own lines — and set
 # VIRTAX_AGENT_LLM_KEY in the provider's environment to prove a real change;
-# everything else stays the same.
+# everything else stays the same. Do not move the key into the command line
+# or the prompt: it would be visible to `ps` and any command logging.
 #
 # The target is a tiny OCI machine (256 MiB) whose only job is to hold a
 # marker file the check reads.
 
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }
@@ -74,10 +78,14 @@ output "status" {
   value = virtax_proven_change.marker.status
 }
 
-output "script" {
-  value = virtax_proven_change.marker.script
-}
-
+# The script is sensitive: an agent-written change script often names hosts,
+# paths or credential locations it read from the machine. An output would
+# print it into CI logs and plan files, so it is not exported here — read it
+# from `terraform show` or the state when deciding on the approve, and keep
+# it out of outputs.
+# output "script" {
+#   value = virtax_proven_change.marker.script
+# }
 output "rollback_point_id" {
   value = virtax_proven_change.marker.rollback_point_id
 }

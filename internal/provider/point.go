@@ -4,8 +4,10 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -46,15 +48,30 @@ func (r *pointResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				},
 				Description: "Machine to capture. It must be running, paused or hibernated.",
 			},
-			"ready": schema.BoolAttribute{Computed: true},
+			"ready": schema.BoolAttribute{
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of
+					// showing a spurious ready/doubtful/boot_disk diff on every
+					// plan that touches another attribute.
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"doubtful": schema.StringAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Why what the point holds cannot be vouched for (virtax rules 5), null while it can. " +
 					"From rules 13 a doubtful point is put to no new use: forking a machine from it is refused " +
 					"by the cluster.",
 			},
 			"boot_disk": schema.StringAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "The point's own (frozen) boot disk, the disk the machine was captured " +
 					"from at the instant of the capture. A fork's boot disk is a copy of this disk " +
 					"(virtax_disk with copy_of), not of the machine's live disk: from 0.1.22 a fork " +
@@ -115,6 +132,11 @@ func (r *pointResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if unknownString(plan.MachineID) || unknownBool(plan.Pinned) {
+		resp.Diagnostics.AddAttributeError(path.Root("pinned"), "Unresolved create value",
+			"machine_id and pinned must be known before the capture RPC; no point RPC was sent.")
 		return
 	}
 	p, err := r.client.CapturePoint(ctx, plan.MachineID.ValueString(), described)

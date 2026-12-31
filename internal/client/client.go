@@ -111,6 +111,13 @@ type Machine struct {
 	NetworkID   string // network of the first net device, when attached
 	Egress      *Egress
 	Inside      *Inside
+	// ExtraBlocks names the block devices besides the boot disk's (by
+	// device name), ExtraNets the net devices besides the first one. The
+	// provider manages the boot disk and the first net device only; a
+	// machine carrying more devices than that holds state this provider
+	// will not touch, and readers surface it as a warning.
+	ExtraBlocks []string
+	ExtraNets   []string
 }
 
 // Inside is what a machine runs: its command and arguments, its environment
@@ -427,4 +434,20 @@ type Client interface {
 
 	// Plaintext reports whether the endpoint is not https:// (unencrypted).
 	Plaintext() bool
+
+	// ClusterVersion asks the cluster for its build and rule version. It
+	// grounds Configure: the provider learns who it talks to before the
+	// first resource call, and can warn on a build older than what it was
+	// verified against.
+	ClusterVersion(ctx context.Context) (*ClusterVersion, error)
+}
+
+// ClusterVersion is the cluster's answer to Version: the build string
+// ("0.1.26"), the rules the cluster applies changes by, and, while some
+// node holds a raise back, that raise.
+type ClusterVersion struct {
+	Build     string
+	Rules     uint32
+	Differing []string
+	Raising   bool // some node's build applies newer rules than the agreed ones
 }

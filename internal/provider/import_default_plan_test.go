@@ -154,6 +154,42 @@ func TestPlanImportOmitKeepsClusterValues(t *testing.T) {
 	}
 }
 
+// Labels/tags null convergence: the described attributes are computed when
+// omitted, so every plan of an omitted configuration must keep what state
+// holds — held labels, labels the cluster no longer has (null), or an
+// explicitly empty map kept by adoptEmpty — and never plan a replacement
+// for them. A flip-flop here (null planned over held, or held over null)
+// would show as a perpetual diff on every untouched stack.
+func TestPlanDescribedNullConvergence(t *testing.T) {
+	t.Parallel()
+	nullLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil)
+	heldLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{"env": strVal("prod")})
+	emptyLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{})
+	tests := []struct {
+		name  string
+		prior map[string]tftypes.Value
+		want  tftypes.Value
+	}{
+		{"held labels stay", map[string]tftypes.Value{"id": strVal("mch_1"), "labels": heldLabels}, heldLabels},
+		{"cluster has none stays null", map[string]tftypes.Value{"id": strVal("mch_1")}, nullLabels},
+		{"explicitly empty is kept", map[string]tftypes.Value{"id": strVal("mch_1"), "labels": emptyLabels}, emptyLabels},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			plan, replace := defaultsProtocolPlan(t, "virtax_machine", tt.prior, nil)
+			if got := planAttr(t, plan, "labels"); !got.Equal(tt.want) {
+				t.Fatalf("plan labels = %v, want the prior value %v unchanged", got, tt.want)
+			}
+			for _, p := range replace {
+				if p.String() == path.Root("labels").String() || p.String() == path.Root("tags").String() {
+					t.Fatalf("plan replaces %s for an omitted description", p)
+				}
+			}
+		})
+	}
+}
+
 // The same omission on a new resource plans the documented default.
 func TestPlanNewResourceDefaults(t *testing.T) {
 	t.Parallel()
@@ -180,5 +216,46 @@ func TestPlanNewResourceDefaults(t *testing.T) {
 				t.Fatalf("new-resource plan %s = %v, want the default %v", tt.attr, got, tt.want)
 			}
 		})
+	}
+}
+
+// A detached host imports with port null (the API reports none) and its
+// post-import plan must stay empty: the 80 default is for a new host, and
+// planning it would keep showing an update that never converges. The prior
+// state here is what the read after import writes back.
+func TestPlanImportDetachedHostPortStaysNull(t *testing.T) {
+	t.Parallel()
+	prior := map[string]tftypes.Value{
+		"id":             strVal("hst_1"),
+		"hostname":       strVal("a.example.com"),
+		"mode":           strVal("tls"),
+		"port":           tftypes.NewValue(tftypes.Number, nil), // detached: no port
+		"wakes":          boolVal(false),
+		"proxy_protocol": boolVal(false),
+	}
+	config := map[string]tftypes.Value{"hostname": strVal("a.example.com")}
+	plan, replace := defaultsProtocolPlan(t, "virtax_host", prior, config)
+	if got := planAttr(t, plan, "port"); !got.IsNull() {
+		t.Fatalf("detached host plan port = %v, want null", got)
+	}
+	if len(replace) != 0 {
+		t.Fatalf("detached host import plans replacements: %v", replace)
+	}
+}
+
+// Planning a fork — a new machine or the create phase of a replacement, both
+// seen by the provider as a null prior state — must not pin a size: a point
+// fork inherits its size and kind, so the omitted values plan unknown.
+func TestPlanReplacementForkDoesNotPinOldSize(t *testing.T) {
+	t.Parallel()
+	config := map[string]tftypes.Value{
+		"point_id": strVal("pnt_1"),
+		"disk_id":  strVal("dsk_1"),
+	}
+	plan, _ := defaultsProtocolPlan(t, "virtax_machine", nil, config)
+	for _, attr := range []string{"cpus", "memory_bytes", "max_cpus", "max_memory_bytes", "kind"} {
+		if got := planAttr(t, plan, attr); got.IsKnown() {
+			t.Fatalf("replacement fork plan %s = %v, want unknown so the point decides", attr, got)
+		}
 	}
 }

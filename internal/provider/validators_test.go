@@ -112,6 +112,18 @@ func TestHTTPSURLValidator(t *testing.T) {
 			t.Errorf("httpsURL accepted %q: got %v", bad, got)
 		}
 	}
+	// A credential in the userinfo is redacted from the error, not quoted.
+	leak := "https://user:s3cret@example.com/boot.qcow2"
+	got := validateStringWith(t, v, leak)
+	for _, d := range got {
+		if strings.Contains(d, "s3cret") {
+			t.Errorf("httpsURL error leaks credentials: %v", got)
+		}
+	}
+	// A valid URL with credentials is still a valid URL.
+	if got := validateStringWith(t, v, leak); len(got) != 0 {
+		t.Errorf("httpsURL rejected a userinfo URL: %v", got)
+	}
 }
 
 func TestNoPrivateKeyValidator(t *testing.T) {

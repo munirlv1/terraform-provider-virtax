@@ -124,28 +124,73 @@ func (fs *fakeFS) handle(e *fakeExec) fakeExecAnswer {
 			m[path] = string(e.Stdin)
 		}
 		return fakeExecAnswer{}
+	case strings.Contains(cmd, "mv -f ") && !strings.Contains(cmd, "printf '%s' "): // the provider's own atomic rename into place (the runner's mv lives inside its sh -c text, which carries the proof printf, and is interpreted by the runner case)
+		// The provider's rename carries a symlink refusal before the mv:
+		// this model holds no symlinks, so the check always passes and the
+		// rename takes effect.
+		src := singleQuotedPathAfter(cmd, "mv -f ")
+		rest := cmd[strings.Index(cmd, "mv -f ")+len("mv -f "):]
+		dst := singleQuotedPathAfter(rest[len(src):], " ")
+		if src != "" && dst != "" {
+			// A real mv -f with a missing source fails and leaves the
+			// destination alone; the model must not clobber it with "".
+			if _, ok := m[src]; !ok {
+				return fakeExecAnswer{code: 1, stderr: []byte("mv: cannot stat " + shQuote(src) + ": no such file")}
+			}
+			m[dst] = m[src]
+			delete(m, src)
+		}
+		return fakeExecAnswer{}
 	case strings.Contains(cmd, "rm -f "): // a file removal
 		if path := singleQuotedPathAfter(cmd, "rm -f "); path != "" {
 			delete(m, path)
 		}
 		return fakeExecAnswer{}
+	case strings.Contains(cmd, "cat "+provenMarkerPath+".done"): // the stamp read (before the marker read: the paths share a prefix)
+		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".done"])}
+	case strings.Contains(cmd, "cat "+provenMarkerPath+".ran"): // the run-proof read (same prefix trap)
+		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath+".ran"])}
+	case strings.Contains(cmd, "if [ -e "): // the sentinel marker/stamp read: missing answers nomarker/nostamp
+		// The first cat after the test carries the path, single-quoted.
+		path := singleQuotedPathAfter(cmd, "if [ -e ")
+		if path == "" {
+			return fakeExecAnswer{stderr: []byte("fakeFS: sentinel read without a path"), code: 2}
+		}
+		if content, ok := m[path]; ok {
+			return fakeExecAnswer{stdout: []byte(content)}
+		}
+		if strings.HasSuffix(path, ".done") || strings.HasSuffix(path, ".ran") {
+			return fakeExecAnswer{stdout: []byte("nostamp")}
+		}
+		return fakeExecAnswer{stdout: []byte("nomarker")}
 	case strings.Contains(cmd, "cat "+provenMarkerPath): // the marker read
 		return fakeExecAnswer{stdout: []byte(m[provenMarkerPath])}
-	case strings.Contains(cmd, "test -f "+provenMarkerPath+".done"):
-		if _, ok := m[provenMarkerPath+".done"]; ok {
-			return fakeExecAnswer{stdout: []byte("yes\n")}
-		}
-		return fakeExecAnswer{}
 	case strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]"): // the runner
-		return fs.run(m, checkOfRunner(e.Command[len(e.Command)-1]))
+		check := checkOfRunner(e.Command[len(e.Command)-1])
+		// The production runner carries the proof_id in its own `.ran`
+		// write; the test checks' text never holds a proof-shaped tail, so
+		// the last proof_id-like word in the runner text is the one the
+		// runner was given to write. The provider's runner embeds exactly
+		// one `printf '%s' <proof>` before the mv — read it from there.
+		proof := ""
+		if i := strings.Index(cmd, "printf '%s' "); i >= 0 {
+			rest := cmd[i+len("printf '%s' "):]
+			if j := strings.IndexByte(rest, ' '); j >= 0 {
+				proof = rest[:j]
+			}
+		}
+		return fs.run(m, check, proof)
 	}
 	return fakeExecAnswer{}
 }
 
 // run is the runner's effect on one machine's files; check is the runner's
-// embedded check text. The runner writes no stamp: the provider does, after
-// the run passed (the stamp write reaches the model as a plain file write).
-func (fs *fakeFS) run(m map[string]string, check string) fakeExecAnswer {
+// embedded check text. The runner writes no completion stamp: the provider
+// does, after the run passed. When runProof is non-empty (the production
+// runner carries the proof_id), the runner's own step is modeled too: right
+// after the check passes, the proof lands in `<marker>.ran` — the
+// machine-side evidence a stamp-only retry finishes from.
+func (fs *fakeFS) run(m map[string]string, check, runProof string) fakeExecAnswer {
 	script, ok := m[provenScriptPath]
 	if !ok {
 		return fakeExecAnswer{code: 3, stdout: []byte("PROVEN:FAIL no change script at " + provenScriptPath + "\n")}
@@ -160,6 +205,9 @@ func (fs *fakeFS) run(m map[string]string, check string) fakeExecAnswer {
 		if m[path] != want {
 			return fakeExecAnswer{code: 1, stdout: []byte("CHECK-FAIL: " + path + " says '" + m[path] + "'\n")}
 		}
+	}
+	if runProof != "" {
+		m[provenMarkerPath+".ran"] = runProof
 	}
 	return fakeExecAnswer{stdout: []byte("CHECK-OK\nPROVEN:OK\n")}
 }
@@ -361,8 +409,8 @@ func TestProvenCreateProvesOnTwoForks(t *testing.T) {
 	if got.Script.ValueString() == "" {
 		t.Error("script is empty in state")
 	}
-	if got.ProofID.ValueString() != proofID(got.Script.ValueString()) {
-		t.Errorf("proof_id = %q, want the script's %q", got.ProofID.ValueString(), proofID(got.Script.ValueString()))
+	if got.ProofID.ValueString() != proofID(got.Script.ValueString(), machineID, checkScript) {
+		t.Errorf("proof_id = %q, want the script's %q", got.ProofID.ValueString(), proofID(got.Script.ValueString(), machineID, checkScript))
 	}
 	if len(got.ProofID.ValueString()) != 12 {
 		t.Errorf("proof_id is %d characters, want 12", len(got.ProofID.ValueString()))
@@ -467,9 +515,9 @@ func TestProvenCreateProofFailureOnForkB(t *testing.T) {
 			return fakeExecAnswer{stdout: artifactDump("exit 7\n", "")}
 		}
 		// The runner on fork B: the script fails, the runner's own marker in
-		// its output. The write's exec carries the path in the command, the
-		// runner's in stdin.
-		if strings.Contains(cmd, "proven-change") && !strings.Contains(cmd, "cat >") {
+		// its output. The file-write and atomic-rename execs carry a marker
+		// path too and are answered empty, like a machine would.
+		if strings.Contains(cmd, "if [ ! -f "+provenScriptPath+" ]") {
 			return fakeExecAnswer{code: 7, stdout: []byte("PROVEN:FAIL exit 7\n")}
 		}
 		return fakeExecAnswer{}
@@ -563,6 +611,38 @@ func runProvenUpdateApprove(t *testing.T, c client.Client, state provenChangeMod
 	return got, diagSet{resp.Diagnostics}
 }
 
+// A state whose script, machine_id or check was edited after the proof no
+// longer describes the proof it claims: the recomputed proof_id does not
+// match state's. The update refuses before anything runs — no point, no
+// fork, no run — because approve compares against state's proof_id, and a
+// tampered pair would promote a script no fork ever proved.
+func TestProvenUpdateRefusesTamperedState(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	f.handler = agentHandler(t, "echo proven-by-test > /var/lib/demo/changed\n", nil)
+	got, diags := runProvenCreate(t, c, provenPlan(machineID))
+	if diags.hasError() {
+		t.Fatalf("create: %v", diags.diags)
+	}
+	// Tamper: rewrite the script in state but keep the old proof_id.
+	tampered := got
+	tampered.Script = types.StringValue("echo tampered > /var/lib/demo/changed\n")
+	out, udiags := runProvenUpdateApprove(t, c, tampered, got.ProofID.ValueString())
+	if !udiags.hasError() || !udiags.errorNames("Proof integrity failed") {
+		t.Fatalf("update diags = %v, want a Proof integrity failed error", udiags.diags)
+	}
+	// Nothing ran: no fork C, no point captured, production untouched.
+	if left := len(f.points); left != 0 {
+		t.Errorf("%d points exist, want none", left)
+	}
+	if left := countMachines(f); left != 1 {
+		t.Errorf("%d machines are left, want only production", left)
+	}
+	if out.Status.ValueString() == provenStatusPromoted {
+		t.Error("a tampered state was promoted")
+	}
+}
+
 func TestProvenUpdateRejectsWrongApprove(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
@@ -599,9 +679,9 @@ func TestProvenUpdateRefusedWhenNotProven(t *testing.T) {
 	state := provenPlan(machineID)
 	state.Status = types.StringValue(provenStatusNeedsHuman)
 	state.Script = types.StringValue("echo x")
-	state.ProofID = types.StringValue(proofID("echo x"))
+	state.ProofID = types.StringValue(proofID("echo x", machineID, checkScript))
 	state.ID = types.StringValue("pcv_test000000000001")
-	out, diags := runProvenUpdateApprove(t, c, state, proofID("echo x"))
+	out, diags := runProvenUpdateApprove(t, c, state, proofID("echo x", machineID, checkScript))
 	if !diags.hasError() || !diags.errorNames("Promotion refused") {
 		t.Fatalf("update diags = %v, want a Promotion refused error", diags.diags)
 	}
@@ -654,7 +734,8 @@ func TestProvenUpdateWrongApproveThenCorrectPromotes(t *testing.T) {
 func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
-	f.handler = agentHandler(t, "echo promoted-by-test > /var/lib/demo/changed\n", nil)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
 	got, diags := runProvenCreate(t, c, provenPlan(machineID))
 	if diags.hasError() {
 		t.Fatalf("create: %v", diags.diags)
@@ -662,6 +743,12 @@ func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 	out, udiags := runProvenUpdateApprove(t, c, got, got.ProofID.ValueString())
 	if udiags.hasError() {
 		t.Fatalf("update: %v", udiags.diags)
+	}
+	if out.Status.ValueString() != provenStatusPromoted {
+		t.Errorf("status = %q, want promoted", out.Status.ValueString())
+	}
+	if got := fs.file(machineID, provenMarkerPath); got != out.ProofID.ValueString() {
+		t.Errorf("marker after promotion = %q, want the proof %q (the verified read-back)", got, out.ProofID.ValueString())
 	}
 	if left := len(f.points); left != 1 {
 		t.Fatalf("%d points before destroy, want the rollback point only", left)
@@ -677,6 +764,12 @@ func TestProvenDestroyRemovesRollbackPoint(t *testing.T) {
 
 // runProvenDelete runs one Delete over the given state.
 func runProvenDelete(t *testing.T, c client.Client, state provenChangeModel) diag.Diagnostics {
+	return runProvenDeleteClient(t, c, state)
+}
+
+// runProvenDeleteClient is runProvenDelete over an arbitrary client (the
+// fake, or a wrapper around it that fails some calls).
+func runProvenDeleteClient(t *testing.T, c client.Client, state provenChangeModel) diag.Diagnostics {
 	t.Helper()
 	ctx := context.Background()
 	r := &provenChangeResource{}

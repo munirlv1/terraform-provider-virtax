@@ -40,6 +40,26 @@ resource "virtax_secret_store" "app" {
 - `labels` (Map of String) Labels, kept when omitted.
 - `tags` (List of String) Tags, kept when omitted.
 
+### Renaming a secret (two applies)
+
+A machine's `env_secret` and `secret_files` name a secret as `STORE/SECRET`
+in configuration, and the registry credential names one in `secret_name`.
+Renaming a secret in the store — changing its key in the `secrets` map — is
+a **two-apply** move, in this order:
+
+1. **Apply the new name alongside the old one.** Add the secret under its
+   new name, keep the old entry: `secrets = { "API_KEY_V2" = "...", "API_KEY" = "..." }`.
+   Every reader (machines, the registry credential) still resolves.
+2. **Re-point the readers, then apply again.** Change the consumers'
+   `STORE/SECRET` references to the new name, and drop the old entry from
+   the map in the same apply or a later one.
+
+Doing it in one apply removes the old name before its readers have been
+re-pointed: machines that restart mid-apply and the registry credential
+resolve a name that no longer exists. A registry credential's `secret_name`
+update is applied in place (no replacement), but the cluster resolves the
+name at sign-in time, so the window is real.
+
 ### Read-Only
 
 - `id` (String) Store ID, e.g. `sto_…`.

@@ -1,7 +1,9 @@
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }
@@ -57,6 +59,9 @@ resource "virtax_public_port" "preview" {
   labels      = local.labels
 }
 
+# FROM is cluster-specific: this stack points its public port at the range
+# named below (see `vx range list`); every cluster names its own. Apply with
+# -var="port_range=<your range>" or a tfvars file that sets it.
 variable "port_range" {
   type        = string
   default     = "ports"

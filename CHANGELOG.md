@@ -5,24 +5,70 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.1] - 2026-12-30
+## [0.4.2] - 2026-12-31
 
 ### Fixed
 
-- `virtax_proven_change`: the rollback point no longer rides in
-  `leftover_points` (a later apply deleted it before the marker check),
-  deleted fork/disk C leave the leftover sets, staging/marker/stamp
-  `needs_human` can be retried, the `.done` stamp carries the `proof_id`
-  and is cleaned on destroy, and an omitted `name` no longer ends unknown.
-- Provider `call_timeout_seconds` now exists and wires to the client call
-  deadline, as earlier changelog entries claimed.
-- Exec reads output concurrently with stdin and caps accumulation at
-  4 MiB per stream; unknown egress actions/protocols, PortOrRange and
-  EnvValue variants, and secret-file modes now error instead of widening
-  or defaulting silently.
-- Claims sweep: README/docs/SVG say 10 resources and name
-  `virtax_proven_change`, import excludes it, and the fork-secret warning
-  is in the resource docs.
+- Five external review rounds plus a final sweep: proven_change stamp
+  content verification, marker/symlink/drift handling, fork isolation and
+  honest limits, ssh_key orphan revoke, transient-tolerant waits,
+  UseStateForUnknown on computed-only attributes, fresh-object updates,
+  disk grow, endpoint/cluster validation, sensitive attributes, and
+  CI/release hardening (protoc checksum, split test/sign jobs).
+
+## [0.4.1] - 2026-12-30
+
+### Added
+
+- **`call_timeout_seconds` provider attribute** for the per-RPC deadline
+  (0.3.15 shipped the 5-minute deadline itself; the attribute to raise it
+  arrives here). The client cache key includes it, so a client cached
+  before a change to it is not reused with the old value.
+- `scripts/acceptance.sh`: a live `virtax_proven_change` scenario (the
+  suite's 25th of 27) — a deterministic test agent proves against a real
+  cluster, the approve promotes, the leftover sets read empty with the
+  rollback point still present, a re-asserted approve is a no-op that keeps
+  the rollback point, a labels change applies in place, and destroy removes
+  the rollback point and the promotion's files from production. Ran green
+  end to end against virtax 0.1.26 on 2026-12-30 (author-reported, like
+  every live claim in this file).
+
+### Changed
+
+- **`name`, `labels` and `tags` apply in place on every Update path** — a
+  labels-only apply promotes, and an approve taken away (empty) or refused
+  as wrong still applies them — where 0.4.0 replaced the resource on any
+  configuration change other than `approve`.
+
+### Fixed
+
+- **The promotion's completion stamp must carry the proof's id.** The
+  `.done` file's content is checked against the current proof_id: a stamp
+  with other content (another change's proof, anything else) never reads as
+  this promotion completed — the next approved apply retries instead of
+  claiming `promoted`. The marker and the stamp are written through a
+  sibling temp file and a rename, a stale stamp is cleared before a new
+  marker lands, and a marker that is a torn prefix of this proof_id is a
+  retryable write rather than another change's marker to refuse.
+- **A stamp-write failure after a passing run no longer re-runs the script
+  in production.** The runner itself writes a run proof (`.ran`, the
+  proof_id) the moment the check passes; the retry finishes the promotion
+  from that proof, writing only the stamp. No failure around staging or
+  stamping says the promotion "did not run" — only a failed script or check
+  run ends `needs_human`.
+- **Egress rules fail closed on unknown port entries**: a port entry whose
+  kind this build does not name fails the machine read instead of dropping
+  out of the mapped rules (an update would have overwritten the policy
+  without it).
+- **An `Exec` result whose `Exited` carries neither code nor signal** (an
+  empty message, or a variant this build does not name) is not an exit 0:
+  the exit code stays unset and `Ok()` is false. A signalled command never
+  reads as success either.
+- **A create that errors after the cluster assigned an id returns the
+  created object beside the error** (capture point, create machine, create
+  disk), so the provider records the id in the cleanup record and the next
+  apply or destroy removes it — the id is never lost inside an error
+  message.
 
 ## [0.4.0] - 2026-12-29
 
@@ -36,7 +82,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   re-runs that exact script on a clean fork of the same point, and runs the
   configured `check` after it. Only a passing check ends the apply with
   `status = "proven"`, the `script` and its `proof_id` (the first 12
-  characters of the script's SHA-256) in state; production is untouched.
+  characters of the script's SHA-256) in state; production is not mutated.
   Apply 2 (promote, `approve = proof_id`) captures a fresh rollback point,
   re-runs the script on one more clean fork, writes a promotion marker on
   production, then runs script and check there: `status = "promoted"`. A
@@ -44,15 +90,18 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   point in `rollback_point_id` — the provider never rolls back by itself.
 - The agent's LLM API key and SSH key are read from the provider's own
   environment (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`) and travel to
-  the agent on its standard input; a change script or verify output that
-  carries either is refused before anything is proven. No credential and no
-  agent transcript enters the state.
+  the agent on its standard input; a change script or its verify output that
+  carries either is refused (exact substring match) before anything is
+  proven. No credential enters the state, and no agent output beyond the
+  change script itself — the verify note surfaces only inside a failure
+  message.
 - The configuration attributes that decide the proof (`machine_id`, `task`,
-  `agent_command`, `check`) replace the resource on a change; `name`,
-  `labels` and `tags` apply in place on the next apply. An
+  `agent_command`, `check`) replace the resource on a change. An
   `approve` that does not name the current script's `proof_id` is refused and
   marks the resource `disapproved`. A promotion whose marker is already on
   production is a no-op for the same script and refused for another.
+  (0.4.1 narrows this: `name`, `labels` and `tags` apply in place on every
+  Update path.)
 - Helper forks, their copied boot disks and the captured points are recorded
   in the state (`leftover_forks`, `leftover_disks`, `leftover_points`) when a
   removal fails and are retried by the next apply or destroy; cleanup on the
@@ -65,12 +114,6 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `examples/proven-change`: a runnable stack proving one small change end to
   end with a deterministic, clearly labeled TEST AGENT (no LLM, no key);
   swap `agent_command` for a real agent to prove a real change.
-- `scripts/acceptance.sh`: a live `virtax_proven_change` scenario (27th of
-  the suite) — a deterministic test agent proves against a real cluster,
-  the approve promotes, the leftover sets read empty with the rollback
-  point still present, a re-asserted approve is a no-op that keeps the
-  rollback point, a labels change applies in place, and destroy removes
-  the rollback point and the promotion's files from production.
 
 ## [0.3.15] - 2026-12-29
 
@@ -109,9 +152,10 @@ upgrade, per the notes.
   A plan after this upgrade may show these as changing to unknown and then
   to the cluster's current value; it is not a replacement or an update to
   the object.
-- **Every unary RPC carries a deadline** (5 minutes by default,
-  `call_timeout_seconds` in the provider block). An RPC that hangs now fails the
-  apply instead of hanging it.
+- **Every unary RPC carries a deadline** (5 minutes by default). An RPC that
+  hangs now fails the apply instead of hanging it. (The
+  `call_timeout_seconds` attribute to raise the default ships in 0.4.1;
+  0.3.15's own notes misattributed it here.)
 - **`require_tls` in the provider block** makes a non-`https://` endpoint a
   hard error. It defaults to `false` (existing behavior); set it on TLS
   endpoints so a future regression to plaintext cannot ship silently.
@@ -129,21 +173,20 @@ upgrade, per the notes.
   change to any object. If a configuration reads e.g. `virtax_host.app.ready`
   into something else, expect one refresh.
 - **Long-running unary calls** (a large disk create, a slow host DNS
-  wait) that previously ran unbounded now fail after 5 minutes; raise
-  `call_timeout_seconds` if your cluster legitimately needs longer.
+  wait) that previously ran unbounded now fail after 5 minutes; 0.4.1 adds
+  `call_timeout_seconds` for clusters that legitimately need longer.
 - **`ca_cert_file` on a plaintext endpoint and an empty `api_key` now
   warn**; both configurations were silently wrong before.
 
 ### Added
 
 - **`require_tls` provider attribute** (see breaking changes).
-- **`call_timeout_seconds` provider attribute** for the per-RPC deadline.
 - **End-to-end `virtax_registry_credential` test against the fake
   cluster**: the fake control API serves `RegistryCredential` (create/get/
   list/update/remove), and the resource's create, in-place update, drift
-  read, import, and read-of-removed lifecycle run in CI. The batch-1
-  report admitted this resource had no unit test; it now has the same
-  lifecycle coverage as network/disk/machine.
+  read, import, and read-of-removed lifecycle run in CI. The fix round that
+  shipped this release admitted this resource had no unit test; it now has
+  the same lifecycle coverage as network/disk/machine.
 
 ### Changed
 

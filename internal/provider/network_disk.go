@@ -2,11 +2,13 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -36,8 +38,13 @@ func (r *networkResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"id": idAttr(),
 			"range": schema.StringAttribute{
 				Optional:   true,
+				Computed:   true,
 				Validators: []validator.String{ipv4CIDR{}},
 				PlanModifiers: []planmodifier.String{
+					// The cluster answers the range it picked when the
+					// configuration omitted one; keeping it for unknown stops
+					// the picked value from diffing on later plans.
+					stringplanmodifier.UseStateForUnknown(),
 					stringplanmodifier.RequiresReplace(),
 				},
 				Description: "IPv4 block (address/prefix, e.g. 10.30.0.0/24) net devices on this " +
@@ -186,10 +193,12 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"url": schema.StringAttribute{
 				Optional:      true,
+				Sensitive:     true,
 				Validators:    []validator.String{httpsURL{}},
 				PlanModifiers: []planmodifier.String{adoptWhenEmpty{}},
 				Description: "Public URL serving a raw disk image, held byte for byte. A value that is not known " +
-					"at plan time plans the replacement too, as for image.",
+					"at plan time plans the replacement too, as for image. Treated as sensitive: a URL may " +
+					"carry credentials in its userinfo.",
 			},
 			"copy_of": schema.StringAttribute{
 				Optional:      true,
@@ -199,6 +208,12 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"ready": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"architecture": schema.StringAttribute{
 				Computed:      true,
@@ -217,6 +232,9 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"lost": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 				Description: "True when the worker that had the disk's newest writes lost its local store " +
 					"(virtax rules 12). The disk can only be removed while it is lost; every other use " +
 					"is refused by the cluster. When its worker's store serves the disk again it is " +
@@ -230,6 +248,9 @@ func (r *diskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"doubtful": schema.StringAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Why what the disk holds cannot be vouched for (virtax rules 5), null while it can. " +
 					"From rules 13 a doubtful disk is put to no new use: making a machine with it, plugging it in " +
 					"and capturing a machine that has it are refused by the cluster.",
@@ -361,6 +382,16 @@ func (r *diskResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 	if !plan.SizeBytes.IsNull() && !plan.SizeBytes.IsUnknown() {
 		src.SizeBytes = uint64(plan.SizeBytes.ValueInt64())
+	} else if cfg.SizeBytes.IsUnknown() {
+		// An unresolved size must never create an empty disk of size 0.
+		resp.Diagnostics.AddAttributeError(path.Root("size_bytes"), "Unresolved create value",
+			"size_bytes must be known before the create RPC; no disk RPC was sent.")
+		return
+	}
+	if unknownBool(plan.Pinned) {
+		resp.Diagnostics.AddAttributeError(path.Root("pinned"), "Unresolved create value",
+			"pinned must be known before the create RPC; no disk RPC was sent.")
+		return
 	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -443,23 +474,46 @@ func (r *diskResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	// Reject a shrink before any RPC: metadata must not change on an
-	// update that is going to fail anyway.
-	if plan.SizeBytes.ValueInt64() < state.SizeBytes.ValueInt64() {
-		resp.Diagnostics.AddError("Disk cannot shrink",
-			"size_bytes is smaller than the disk; virtax disks only grow.")
+	// update that is going to fail anyway. The fresh size decides, not the
+	// possibly stale prior state: the disk may have grown out of band since
+	// the last refresh, and the cluster — not the state file — refuses.
+	fresh, gerr := r.client.GetDisk(ctx, plan.ID.ValueString())
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update disk failed", gerr.Error())
 		return
 	}
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	if plan.SizeBytes.ValueInt64() < int64(fresh.SizeBytes) {
+		resp.Diagnostics.AddError("Disk cannot shrink",
+			"size_bytes is smaller than the disk (which now holds "+fmt.Sprintf("%d", fresh.SizeBytes)+
+				" bytes out of band); virtax disks only grow.")
+		return
+	}
+	// The config carries what the user wrote: size_bytes beside a source is
+	// the size to grow to (only a configured size grows — plan-inherited
+	// sizes would grow on every unrelated update), and its described fields
+	// go on top of what the cluster holds, so an out-of-band rename or label
+	// edit is not reverted (see host Update).
+	var cfg diskModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	growTo := int64(0)
+	if !cfg.SizeBytes.IsNull() && !cfg.SizeBytes.IsUnknown() && cfg.SizeBytes.ValueInt64() > 0 {
+		growTo = cfg.SizeBytes.ValueInt64()
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, cfg.toClient(ctx, &resp.Diagnostics))
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), described)
+	d, err := r.client.UpdateDisk(ctx, plan.ID.ValueString(), *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update disk failed", err.Error())
 		return
 	}
-	if plan.SizeBytes.ValueInt64() > int64(d.SizeBytes) {
-		next, growErr := r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(plan.SizeBytes.ValueInt64()))
+	if growTo > int64(d.SizeBytes) {
+		next, growErr := r.client.GrowDisk(ctx, plan.ID.ValueString(), uint64(growTo))
 		if next != nil {
 			d = next
 		}

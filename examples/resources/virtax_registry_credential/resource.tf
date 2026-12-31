@@ -1,3 +1,13 @@
+terraform {
+  required_version = ">= 1.5.0"
+  required_providers {
+    virtax = {
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
+    }
+  }
+}
+
 # The store holding the registry password must exist.
 resource "virtax_secret_store" "app" {
   name    = "app"

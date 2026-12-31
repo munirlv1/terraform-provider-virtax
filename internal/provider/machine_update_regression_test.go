@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -571,4 +572,59 @@ func TestMachineModifyPlanForkInheritance(t *testing.T) {
 	if !plan.Kind.IsUnknown() || !plan.CPUs.IsUnknown() || !plan.MemoryBytes.IsUnknown() {
 		t.Fatalf("inherited kind/cpus/memory = %v/%v/%v, want unknown", plan.Kind, plan.CPUs, plan.MemoryBytes)
 	}
+}
+
+// The restoration budget: restorePhase runs on a context detached from the
+// request's (which may be cancelled the moment the update returns), with its
+// own 30s bound. A read or mutation inside it must respect that bound, and a
+// cancelled request context must not stop the restoration from running.
+func TestRestorePhaseRunsOnDetachedBudget(t *testing.T) {
+	fresh := &client.Machine{ID: "mch_1", Phase: "running", WantedPhase: "running"}
+	stub := &machineUpdateClient{current: fresh, restored: &client.Machine{ID: "mch_1", Phase: "paused", WantedPhase: "paused"}}
+	r := &machineResource{baseResource: baseResource{client: stub}}
+
+	// A request context already cancelled: the restoration still runs, on
+	// its own budget.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := r.restorePhase(ctx, "mch_1", "paused", fresh)
+	if err != nil {
+		t.Fatalf("restorePhase on a cancelled request context: %v", err)
+	}
+	if got == nil || got.Phase != "paused" {
+		t.Fatalf("machine = %#v, want the restored paused machine", got)
+	}
+	if strings.Join(stub.calls, ",") != "get,pause" {
+		t.Fatalf("calls = %v, want the confirmation read and the pause on the detached budget", stub.calls)
+	}
+
+	// The restoration budget is bounded: a Get that stalls until its context
+	// ends returns the last-known machine with the cannot-confirm error
+	// rather than hanging. The 30s budget must actually cut it.
+	slow := &slowRestoreGet{}
+	r2 := &machineResource{baseResource: baseResource{client: slow}}
+	start := time.Now()
+	_, err = r2.restorePhase(context.Background(), "mch_1", "paused", fresh)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "cannot confirm current phase") {
+		t.Fatalf("error = %v, want the cannot-confirm error", err)
+	}
+	if elapsed > 35*time.Second {
+		t.Fatalf("stalled confirmation read held the restoration for %s, want the 30s budget to cut it", elapsed)
+	}
+	if elapsed < 25*time.Second {
+		t.Fatalf("stalled confirmation read returned after %s; the 30s budget must bound it, not an instant cancel", elapsed)
+	}
+}
+
+// slowRestoreGet answers Get only once its call context ends: the budget is
+// what cuts it.
+type slowRestoreGet struct {
+	machineUpdateClient
+}
+
+func (c *slowRestoreGet) GetMachine(ctx context.Context, id string) (*client.Machine, error) {
+	c.record("get")
+	<-ctx.Done()
+	return nil, ctx.Err()
 }

@@ -175,6 +175,16 @@ func (r *publicPortResource) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Invalid protocol", fmt.Sprintf("protocol %q is not tcp or udp", protocol))
 		return
 	}
+	// An unknown must never become an allocation request without it: an
+	// unknown address or port would ask the cluster to pick one while the
+	// configuration names one, and an unknown net or target_port would route
+	// to net "" on port 0.
+	if unknownString(plan.Address) || unknownInt64(plan.Port) ||
+		unknownString(plan.Net) || unknownInt64(plan.TargetPort) || unknownString(plan.MachineID) {
+		resp.Diagnostics.AddError("Unresolved create value",
+			"address, port, machine_id, net and target_port must be known before the allocate RPC; no port RPC was sent.")
+		return
+	}
 	spec := client.PublicPortSpec{
 		Range:     plan.Range.ValueString(),
 		Protocol:  protocol,
@@ -218,15 +228,50 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	id := plan.ID.ValueString()
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now (see host Update).
+	var cfg publicPortModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	from := listStrings(ctx, plan.From, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.client.UpdatePort(ctx, id, described)
+	fresh, gerr := r.client.GetPort(ctx, id)
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update public port failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
+	p, err := r.client.UpdatePort(ctx, id, *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update public port failed", err.Error())
 		return
+	}
+	// Narrow the allow-list before re-pointing: once the port routes to the
+	// new machine, the old (possibly wider) list must not still decide who
+	// reaches it. A widening goes through the same order — it cannot open the
+	// old target, the re-point has not happened yet.
+	if !plan.From.Equal(state.From) {
+		next, allowErr := r.client.AllowPort(ctx, id, from)
+		if next != nil {
+			p = next
+		}
+		if allowErr != nil {
+			// Keep the confirmed metadata; the last remote object still
+			// reports the route, while prior state supplies values the API
+			// omits.
+			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
+			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
+			return
+		}
 	}
 	if !plan.MachineID.Equal(state.MachineID) ||
 		plan.Net.ValueString() != state.Net.ValueString() ||
@@ -236,22 +281,10 @@ func (r *publicPortResource) Update(ctx context.Context, req resource.UpdateRequ
 			p = next
 		}
 		if routeErr != nil {
-			// Metadata was updated, but the new route was not confirmed.
+			// Metadata and the allow-list were updated, but the new route was
+			// not confirmed.
 			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
 			resp.Diagnostics.AddError("Route public port failed", routeErr.Error())
-			return
-		}
-	}
-	if !plan.From.Equal(state.From) {
-		next, allowErr := r.client.AllowPort(ctx, id, from)
-		if next != nil {
-			p = next
-		}
-		if allowErr != nil {
-			// Keep a confirmed route; the last remote object still reports the
-			// allow-list, while prior state supplies values the API omits.
-			resp.Diagnostics.Append(resp.State.Set(ctx, publicPortState(ctx, p, &state))...)
-			resp.Diagnostics.AddError("Allow public port failed", allowErr.Error())
 			return
 		}
 	}

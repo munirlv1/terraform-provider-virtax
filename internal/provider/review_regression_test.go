@@ -26,6 +26,12 @@ func (c *reviewCallClient) forbid(name string) {
 	c.calls = append(c.calls, name)
 }
 
+// GetDisk answers a disk the shrink check reads; the count of forbidden
+// mutating calls stays separate from reads.
+func (c *reviewCallClient) GetDisk(context.Context, string) (*client.Disk, error) {
+	return &client.Disk{ID: "dsk_1", SizeBytes: 2, Ready: true}, nil
+}
+
 func (c *reviewCallClient) CreateNetwork(context.Context, string, client.Described) (*client.Network, error) {
 	c.forbid("CreateNetwork")
 	return nil, nil

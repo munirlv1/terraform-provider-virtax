@@ -172,10 +172,19 @@ func receiveExec(stream insidepb.Inside_ExecClient, parent, runCtx context.Conte
 		case *insidepb.Written_Errors:
 			out.Stderr = appendExec(out.Stderr, which.Errors)
 		case *insidepb.Written_Exited:
-			if code := which.Exited.GetCode(); which.Exited.GetSignal() == "" {
-				out.ExitCode = int(code)
-			} else {
-				out.Signal = which.Exited.GetSignal()
+			// The Exited oneof decides the fate: a code is an exit, a
+			// signal is a death by signal. An Exited with neither set (an
+			// empty message, or a variant this build does not name) is not
+			// an exit 0 — the command's fate is unknown, and Ok() must not
+			// read it as success.
+			switch which := which.Exited.GetExited().(type) {
+			case *insidepb.Exited_Code:
+				out.ExitCode = int(which.Code)
+			case *insidepb.Exited_Signal:
+				out.Signal = which.Signal
+			default:
+				// Leave ExitCode at -1: not exited as far as this client
+				// can tell. The stream ends here either way.
 			}
 			return nil
 		default:

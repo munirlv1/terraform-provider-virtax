@@ -1,7 +1,7 @@
 ---
 page_title: "virtax Provider"
 description: |-
-  Manage virtax networks, disks, microVMs, points, hosts, public ports, secret stores, registry credentials, SSH keys, and net-device egress through a virtax cluster's control API.
+  Manage virtax networks, disks, microVMs, points, hosts, public ports, secret stores, registry credentials, SSH keys, proven changes, and net-device egress through a virtax cluster's control API.
 ---
 
 # virtax Provider
@@ -18,9 +18,11 @@ after a human approves the proven script.
 
 ```terraform
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }
@@ -67,7 +69,8 @@ output "machine_ip" {
 - `wait_timeout_seconds` (Number) How long create/update waits for a disk, point, or host to become ready, and for a machine to reach its phase. Default `600`; `0` also means `600`, not "no wait".
 - `call_timeout_seconds` (Number) How long one unary RPC may take when the call carries no deadline of its own: a node that accepts a Get, Create, Update or Delete and never answers fails that call instead of hanging the apply. Default `300`; `0` also means `300`. Raise it when a large disk create or capture legitimately needs longer.
 
-Every unary RPC also carries its own deadline (this timeout, 5 minutes
-unless `call_timeout_seconds` says otherwise, and never longer than the
-operation's own), so a cluster node that accepts a call and never answers
-fails that call instead of hanging the apply.
+Every unary RPC also carries its own deadline: the call's context deadline
+when one is set (the wait paths set theirs from `wait_timeout_seconds`),
+this timeout otherwise, with `call_timeout_seconds` supplying it. A cluster
+node that accepts a call and never answers fails that call instead of
+hanging the apply.

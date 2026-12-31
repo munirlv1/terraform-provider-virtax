@@ -521,3 +521,48 @@ func TestForkCreateValidatesExplicitInheritanceBeforeMutation(t *testing.T) {
 		})
 	}
 }
+
+// A fork whose configuration sets env = {} explicitly (an empty, known map)
+// is not an omission: the fork must run the clearing environment RPC, not
+// inherit the point's captured variables silently. Omitted stays inheritance.
+func TestMachineCreateForkExplicitEmptyEnvSendsClearingRPC(t *testing.T) {
+	ctx := context.Background()
+	base := func() (machineModel, machineModel) {
+		plan := createMachinePlan(ctx, &client.Machine{
+			Kind: "oci", Phase: "running", WantedPhase: "running", CPUs: 2, MemoryBytes: 2048,
+			BootDiskID: "dsk_copy", FromPoint: "pnt_00000000000000000001",
+		})
+		return plan, plan
+	}
+
+	// Explicit empty: the environment RPC runs (stop, environment, start —
+	// running defaults true).
+	plan, cfg := base()
+	plan.Env = types.MapValueMust(types.StringType, map[string]attr.Value{})
+	cfg.Env = plan.Env
+	stub := createMachineStub()
+	got, resp, stateSet := runMachineCreateConfig(t, stub, plan, cfg)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create with env = {}: %v", resp.Diagnostics)
+	}
+	if !stateSet || got.ID.ValueString() != "mch_created" {
+		t.Fatalf("state set/ID = %t/%q, want created machine", stateSet, got.ID.ValueString())
+	}
+	if strings.Join(stub.calls, ",") != "create,stop,environment,start" {
+		t.Fatalf("calls = %v, want the clearing environment applied (create,stop,environment,start)", stub.calls)
+	}
+	if len(stub.env.Env) != 0 {
+		t.Errorf("environment RPC carried %v, want an explicit clearing (empty set)", stub.env.Env)
+	}
+
+	// Omitted: inheritance, no environment RPC.
+	plan, cfg = base()
+	cfg.Env = types.MapNull(types.StringType)
+	stub = createMachineStub()
+	if _, resp, _ := runMachineCreateConfig(t, stub, plan, cfg); resp.Diagnostics.HasError() {
+		t.Fatalf("create with env omitted: %v", resp.Diagnostics)
+	}
+	if strings.Contains(strings.Join(stub.calls, ","), "environment") {
+		t.Errorf("calls = %v, want no environment RPC when env is omitted (the fork inherits)", stub.calls)
+	}
+}

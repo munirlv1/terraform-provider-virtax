@@ -135,9 +135,24 @@ func (c *grpcClient) GetSSHKey(ctx context.Context, gateway, idOrKey string) ([]
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("key %s at gateway %s: %w", idOrKey, gateway, ErrNotFound)
+		// idOrKey may be the full public-key text (a Read fallback): name the
+		// lookup shape, never the text itself.
+		return nil, fmt.Errorf("no key with %s at gateway %s: %w", describeKeyLookup(idOrKey), gateway, ErrNotFound)
 	}
 	return matches, nil
+}
+
+// describeKeyLookup names a key lookup without echoing the text: a shk_ id is
+// safe to show, key text is summarized by type and length.
+func describeKeyLookup(idOrKey string) string {
+	if strings.HasPrefix(idOrKey, "shk_") {
+		return "id " + idOrKey
+	}
+	f := strings.Fields(strings.TrimSpace(idOrKey))
+	if len(f) >= 2 {
+		return fmt.Sprintf("a %s key (%d chars)", f[0], len(idOrKey))
+	}
+	return fmt.Sprintf("a key text of %d chars", len(idOrKey))
 }
 
 // FindSSHKey finds the key with this shk_ id at any gateway, since a key's id

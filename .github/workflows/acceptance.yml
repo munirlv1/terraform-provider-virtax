@@ -10,12 +10,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: acceptance
+  cancel-in-progress: false
+
 jobs:
   acceptance:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes; the token does not belong in the runner's
+          # .git/config, where a script or tool could read it back.
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0

@@ -46,6 +46,11 @@ type fakeCluster struct {
 	machines   map[string]*clusterpb.Placed
 	points     map[string]*machinepb.Point
 	registries map[string]*machinepb.RegistryCredential
+	// version, rules and raising are what the fake's Version RPC answers:
+	// the build string the provider's Configure grounds on.
+	version string
+	rules   uint32
+	raising bool
 	// execs records one entry per inside Exec stream the fake served: the
 	// machine asked for, the stdin fed, and what the command printed and
 	// exited with. handler decides what a stream answers.
@@ -80,6 +85,8 @@ func newFakeCluster(t *testing.T) (*fakeCluster, client.Client) {
 		machines:   map[string]*clusterpb.Placed{},
 		points:     map[string]*machinepb.Point{},
 		registries: map[string]*machinepb.RegistryCredential{},
+		version:    "0.1.26",
+		rules:      14,
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -162,7 +169,7 @@ func (f *fakeCluster) seedDisk(d *machinepb.Disk) {
 // applyDescribed writes a create or update's described onto a stored object,
 // the way the cluster does: a field the message names is replaced (a
 // present-but-empty wrapper clears it), one it does not name is kept.
-func applyDescribed(name *string, labels *map[string]string, tags *[]string, d *machinepb.Described) {
+func fakeApplyDescribed(name *string, labels *map[string]string, tags *[]string, d *machinepb.Described) {
 	if d == nil {
 		return
 	}
@@ -194,7 +201,7 @@ func (s *fakeNetworks) Create(ctx context.Context, req *networkpb.CreateRequest)
 	defer s.f.mu.Unlock()
 	s.f.seq++
 	n := &machinepb.Network{Id: fmt.Sprintf("net_%020x", s.f.seq), Name: fmt.Sprintf("net-%d", s.f.seq)}
-	applyDescribed(&n.Name, &n.Labels, &n.Tags, req.GetDescribed())
+	fakeApplyDescribed(&n.Name, &n.Labels, &n.Tags, req.GetDescribed())
 	if req.Range != nil {
 		r := req.GetRange()
 		n.Range = &r
@@ -233,7 +240,7 @@ func (s *fakeNetworks) Update(ctx context.Context, req *networkpb.UpdateRequest)
 	if !ok {
 		return nil, notFound("network")
 	}
-	applyDescribed(&n.Name, &n.Labels, &n.Tags, req.GetDescribed())
+	fakeApplyDescribed(&n.Name, &n.Labels, &n.Tags, req.GetDescribed())
 	return n, nil
 }
 
@@ -265,7 +272,7 @@ func (s *fakeDisks) Create(ctx context.Context, req *diskpb.CreateRequest) (*mac
 		Ready:        true,
 		Architecture: &arch,
 	}
-	applyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
+	fakeApplyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
 	s.f.disks[d.GetId()] = d
 	return d, nil
 }
@@ -286,7 +293,7 @@ func (s *fakeDisks) Copy(ctx context.Context, req *diskpb.CopyRequest) (*machine
 		Ready:        true,
 		Architecture: src.Architecture,
 	}
-	applyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
+	fakeApplyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
 	s.f.disks[d.GetId()] = d
 	return d, nil
 }
@@ -321,7 +328,7 @@ func (s *fakeDisks) Update(ctx context.Context, req *diskpb.UpdateRequest) (*mac
 	if !ok {
 		return nil, notFound("disk")
 	}
-	applyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
+	fakeApplyDescribed(&d.Name, &d.Labels, &d.Tags, req.GetDescribed())
 	return d, nil
 }
 
@@ -426,7 +433,7 @@ func (s *fakeMachines) Create(ctx context.Context, req *machinectlpb.CreateReque
 	if most := size.GetMost(); most != nil {
 		m.Shape.Most = &machinepb.Most{Cpus: most.GetCpus(), Memory: most.GetMemory()}
 	}
-	applyDescribed(&m.Name, &m.Labels, &m.Tags, req.GetDescribed())
+	fakeApplyDescribed(&m.Name, &m.Labels, &m.Tags, req.GetDescribed())
 	for _, dev := range req.GetDevices() {
 		if net := dev.GetNet(); net != nil {
 			m.Shape.Devices = append(m.Shape.Devices, &machinepb.Device{
@@ -473,7 +480,7 @@ func (s *fakeMachines) Update(ctx context.Context, req *machinectlpb.UpdateReque
 	if !ok {
 		return nil, notFound("machine")
 	}
-	applyDescribed(&m.Name, &m.Labels, &m.Tags, req.GetDescribed())
+	fakeApplyDescribed(&m.Name, &m.Labels, &m.Tags, req.GetDescribed())
 	return m, nil
 }
 
@@ -587,7 +594,7 @@ func (s *fakeMachines) Capture(ctx context.Context, req *machinectlpb.CaptureReq
 		Disks:  []*machinepb.PointDisk{{Name: "boot", Disk: boot}},
 		Inside: m.GetInside(),
 	}
-	applyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
+	fakeApplyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
 	s.f.points[p.GetId()] = p
 	return p, nil
 }
@@ -711,7 +718,7 @@ func (s *fakePoints) Update(ctx context.Context, req *pointctlpb.UpdateRequest) 
 	if !ok {
 		return nil, notFound("point")
 	}
-	applyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
+	fakeApplyDescribed(&p.Name, &p.Labels, &p.Tags, req.GetDescribed())
 	return p, nil
 }
 
@@ -755,10 +762,22 @@ func (s *fakePoints) Unpin(ctx context.Context, req *pointctlpb.UnpinRequest) (*
 // fakeClusterEvents is the clusterpb.ClusterServer half: acknowledge the
 // subscription, then hold the stream open until the client hangs up. No event
 // ever arrives — the fake lands every phase move at once, so a wait is
-// answered by the first Get and never follows the stream.
+// answered by the first Get and never follows the stream. Version answers
+// with the fake's build, so a Configure against the fake can exercise the
+// provider's version grounding.
 type fakeClusterEvents struct {
 	f *fakeCluster
 	clusterctlpb.UnimplementedClusterServer
+}
+
+func (s *fakeClusterEvents) Version(ctx context.Context, req *clusterctlpb.VersionRequest) (*clusterctlpb.VersionAnswer, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	ans := &clusterctlpb.VersionAnswer{Build: s.f.version, Rules: s.f.rules}
+	if s.f.raising {
+		ans.Raise = &clusterctlpb.Raise{}
+	}
+	return ans, nil
 }
 
 func (s *fakeClusterEvents) Events(req *clusterctlpb.EventsRequest, srv grpc.ServerStreamingServer[clusterctlpb.Event]) error {
@@ -789,7 +808,7 @@ func (s *fakeRegistries) Create(ctx context.Context, req *registrypb.CreateReque
 	if sec := req.GetSecret(); sec != nil {
 		c.Secret = &machinepb.SecretRef{Store: sec.GetStore(), Name: sec.GetName()}
 	}
-	applyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
+	fakeApplyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
 	s.f.registries[c.GetId()] = c
 	return c, nil
 }
@@ -832,7 +851,7 @@ func (s *fakeRegistries) Update(ctx context.Context, req *registrypb.UpdateReque
 	if sec := req.GetSecret(); sec != nil {
 		c.Secret = &machinepb.SecretRef{Store: sec.GetStore(), Name: sec.GetName()}
 	}
-	applyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
+	fakeApplyDescribed(&c.Name, &c.Labels, &c.Tags, req.GetDescribed())
 	return c, nil
 }
 

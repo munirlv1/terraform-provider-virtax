@@ -442,12 +442,29 @@ func (r *registryCredentialResource) Update(ctx context.Context, req resource.Up
 		value := plan.Username.ValueString()
 		username = &value
 	}
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now (see host Update).
+	var cfg registryCredentialModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	fresh, gerr := r.client.GetRegistryCredential(ctx, plan.ID.ValueString())
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update registry credential failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
 	c, err := r.client.UpdateRegistryCredential(ctx, plan.ID.ValueString(), username, password,
-		described)
+		*merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update registry credential failed", err.Error())
 		return
@@ -585,6 +602,20 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 		// an empty users list means "any user" to the cluster.
 		return
 	}
+	if unknownString(plan.PublicKey) || unknownString(plan.GatewayID) || plan.Name.IsUnknown() {
+		diags.AddError("Authorize SSH key failed",
+			"gateway_id, public_key and name must be known before the authorize RPC; no key was sent.")
+		return
+	}
+	if plan.Users.IsUnknown() {
+		// An unknown users list is not an omitted one: sending it as empty
+		// would authorize the key for ANY user, a grant the configuration
+		// never asked for. Refuse until Terraform resolves it.
+		diags.AddError("Authorize SSH key failed",
+			"users must be known before the authorize RPC; an empty or unresolved list would "+
+				"authorize the key for any user, so no key was sent.")
+		return
+	}
 	if strings.TrimSpace(gateway) == "" || key == "" {
 		diags.AddError("Authorize SSH key failed", "gateway_id and public_key are required and must not be blank")
 		return
@@ -592,6 +623,21 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 	k, err := r.client.AuthorizeSSHKey(ctx, gateway, key, users,
 		client.Described{Name: namePtr(plan.Name)})
 	if err != nil && !alreadyThere(err) {
+		// A key the authorize *did* create before its error (a readiness or
+		// translation failure after the create held) must not be orphaned:
+		// revoke it before erroring, so a retry starts from a gateway that
+		// holds no half-made grant.
+		if k != nil && k.ID != "" {
+			if rerr := r.client.RevokeSSHKey(ctx, k.Gateway, k.ID); rerr != nil && !gone(rerr) {
+				diags.AddError("Authorize SSH key failed",
+					err.Error()+"\nthe cluster also holds the key this authorize made ("+k.ID+
+						" at "+k.Gateway+"), and revoking it failed: remove it with vx before retrying.")
+				return
+			}
+			diags.AddError("Authorize SSH key failed",
+				err.Error()+"\nthe key this authorize made ("+k.ID+") was revoked; the gateway holds none.")
+			return
+		}
 		diags.AddError("Authorize SSH key failed", err.Error())
 		return
 	}
@@ -602,6 +648,16 @@ func (r *sshKeyResource) authorize(ctx context.Context, plan sshKeyModel, diags 
 		}
 		held, ferr := r.client.GetSSHKey(ctx, gateway, key)
 		if ferr != nil {
+			// The duplicate report and the lookup disagree: the gateway said
+			// "already there", but the key cannot be found any more — it was
+			// revoked out of band between plan and apply. The error says so,
+			// without echoing the key text back.
+			if gone(ferr) {
+				diags.AddError("Authorize SSH key failed",
+					"the gateway reported this key as already present, but it holds no such key now: "+
+						"it was revoked out of band. Apply again to authorize it fresh.")
+				return
+			}
 			diags.AddError("Authorize SSH key failed", err.Error())
 			return
 		}
@@ -701,7 +757,7 @@ func (r *sshKeyResource) find(ctx context.Context, state sshKeyModel) (*client.S
 			return nil, err
 		}
 		if len(keys) != 1 {
-			return nil, fmt.Errorf("gateway %s holds %d keys matching %q, want exactly one", gateway, len(keys), look)
+			return nil, fmt.Errorf("gateway %s holds %d keys matching this key, want exactly one", gateway, len(keys))
 		}
 		if keys[0].ID != id && id != "" {
 			return nil, fmt.Errorf("gateway %s returned key ID %s, want %s", gateway, keys[0].ID, id)
@@ -733,15 +789,19 @@ func (r *sshKeyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	k, err := r.find(ctx, state)
-	if gone(err) {
+	// Revoke from state alone: the stored ID is the authoritative identity
+	// Read and Update already use, and a lookup here adds an RPC whose only
+	// failure mode is refusing to revoke a key the state can still name.
+	gateway, id := state.GatewayID.ValueString(), strings.TrimSpace(state.ID.ValueString())
+	if id == "" && strings.HasPrefix(strings.TrimSpace(state.PublicKey.ValueString()), "shk_") {
+		id = strings.TrimSpace(state.PublicKey.ValueString())
+	}
+	if gateway == "" || id == "" {
+		resp.Diagnostics.AddError("Delete SSH key failed",
+			"state names no gateway and key to revoke; the key may still sign in. Revoke it explicitly with vx gateway revoke.")
 		return
 	}
-	if err != nil {
-		resp.Diagnostics.AddError("Delete SSH key failed", err.Error())
-		return
-	}
-	if err := r.client.RevokeSSHKey(ctx, k.Gateway, k.ID); err != nil && !gone(err) {
+	if err := r.client.RevokeSSHKey(ctx, gateway, id); err != nil && !gone(err) {
 		resp.Diagnostics.AddError("Revoke SSH key failed", err.Error())
 	}
 }
@@ -752,6 +812,17 @@ func (r *sshKeyResource) ImportState(ctx context.Context, req resource.ImportSta
 	gateway, key, err := splitGatewayKey(req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Import virtax_ssh_key failed", err.Error())
+		return
+	}
+	// The same guard the schema runs for a configured key: an import that
+	// carries private key material fails here, before any read sends it to
+	// the cluster.
+	vresp := &validator.StringResponse{}
+	noPrivateKey{}.ValidateString(ctx, validator.StringRequest{
+		ConfigValue: types.StringValue(key), Path: path.Root("public_key"),
+	}, vresp)
+	resp.Diagnostics.Append(vresp.Diagnostics...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, sshKeyModel{

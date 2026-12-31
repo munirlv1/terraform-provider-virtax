@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,25 +136,30 @@ func dial(cfg Config, caPEM []byte) (Client, error) {
 	// through an ingress does not stall on an idle stream timing out.
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
-		grpc.WithUnaryInterceptor(c.unaryDeadline()),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                30 * time.Second,
 			Timeout:             10 * time.Second,
 			PermitWithoutStream: true,
 		}),
 	}
+	// The deadline and auth interceptors are chained, not set as two
+	// WithUnaryInterceptor options: gRPC keeps one interceptor per dial and a
+	// second option would silently replace the first, dropping the per-RPC
+	// deadline from every dial that carries an API key.
+	unary := []grpc.UnaryClientInterceptor{c.unaryDeadline()}
 	if cfg.APIKey != "" {
-		opts = append(opts, grpc.WithUnaryInterceptor(
+		unary = append(unary,
 			func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
 				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
 				return invoker(ctx, method, req, reply, cc, callOpts...)
-			}),
-			grpc.WithStreamInterceptor(
-				func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
-					ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
-					return streamer(ctx, desc, cc, method, callOpts...)
-				}))
+			})
+		opts = append(opts, grpc.WithChainStreamInterceptor(
+			func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
+				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cfg.APIKey)
+				return streamer(ctx, desc, cc, method, callOpts...)
+			}))
 	}
+	opts = append(opts, grpc.WithChainUnaryInterceptor(unary...))
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("dial virtax API %q: %w", cfg.Endpoint, err)
@@ -181,13 +187,28 @@ func dialTarget(cfg Config) (string, credentials.TransportCredentials, error) {
 	return dialTargetCA(cfg, nil)
 }
 
+// validPort reports whether p is a port number in 1-65535.
+func validPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
+}
+
 func dialTargetCA(cfg Config, caPEM []byte) (string, credentials.TransportCredentials, error) {
 	ep := strings.TrimSpace(cfg.Endpoint)
 	if ep == "" {
 		return "", nil, fmt.Errorf("no endpoint: set provider endpoint or VIRTAX_API")
 	}
+	if i := strings.IndexAny(ep, "?#"); i >= 0 {
+		return "", nil, fmt.Errorf("endpoint %q: no query or fragment allowed, want https://host[:port], a bare host, or host:port", ep)
+	}
 	if strings.HasPrefix(ep, "https://") {
 		host := strings.TrimSuffix(strings.TrimPrefix(ep, "https://"), "/")
+		if host == "" {
+			return "", nil, fmt.Errorf("endpoint %q: host is empty, want https://host[:port]", ep)
+		}
+		if strings.Contains(host, "@") {
+			return "", nil, fmt.Errorf("endpoint %q: userinfo (user:pass@host) is not supported, want https://host[:port]", ep)
+		}
 		if strings.Contains(host, "/") {
 			return "", nil, fmt.Errorf("endpoint %q: no path allowed, want https://host[:port]", ep)
 		}
@@ -195,9 +216,18 @@ func dialTargetCA(cfg Config, caPEM []byte) (string, credentials.TransportCreden
 		// certificate verification; https://host is TLS on 443.
 		port := "443"
 		if h, p, err := net.SplitHostPort(host); err == nil {
+			if h == "" {
+				return "", nil, fmt.Errorf("endpoint %q: host is empty, want https://host[:port]", ep)
+			}
+			if !validPort(p) {
+				return "", nil, fmt.Errorf("endpoint %q: port %q is not a number in 1-65535", ep, p)
+			}
 			host, port = h, p
 		} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 			host = host[1 : len(host)-1]
+			if host == "" {
+				return "", nil, fmt.Errorf("endpoint %q: host is empty, want https://[host][:port]", ep)
+			}
 		}
 		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
 		if cfg.CACertFile != "" {
@@ -219,7 +249,16 @@ func dialTargetCA(cfg Config, caPEM []byte) (string, credentials.TransportCreden
 	if strings.Contains(ep, "://") {
 		return "", nil, fmt.Errorf("endpoint %q: want https://host, https://host:port, a bare host, or host:port", ep)
 	}
-	if _, _, err := net.SplitHostPort(ep); err == nil {
+	if strings.Contains(ep, "@") {
+		return "", nil, fmt.Errorf("endpoint %q: userinfo (user:pass@host) is not supported, want a bare host or host:port", ep)
+	}
+	if h, p, err := net.SplitHostPort(ep); err == nil {
+		if h == "" {
+			return "", nil, fmt.Errorf("endpoint %q: host is empty, want a bare host or host:port", ep)
+		}
+		if !validPort(p) {
+			return "", nil, fmt.Errorf("endpoint %q: port %q is not a number in 1-65535", ep, p)
+		}
 		return ep, insecure.NewCredentials(), nil
 	}
 	return net.JoinHostPort(ep, "7400"), insecure.NewCredentials(), nil
@@ -256,6 +295,22 @@ func transient(err error) bool {
 // Plaintext says whether calls travel unencrypted (a bare host or host:port
 // endpoint, as inside the cluster network).
 func (c *grpcClient) Plaintext() bool { return c.plaintext }
+
+// ClusterVersion asks the cluster for its build and rule version — the
+// provider's Configure grounding: it learns who it talks to before the
+// first resource call, and warns when the build is older than what this
+// provider was verified against.
+func (c *grpcClient) ClusterVersion(ctx context.Context) (*ClusterVersion, error) {
+	ans, err := c.cluster.Version(ctx, &clusterctlpb.VersionRequest{})
+	if err != nil {
+		return nil, wrap("read cluster version", err)
+	}
+	out := &ClusterVersion{Build: ans.GetBuild(), Rules: ans.GetRules(), Differing: ans.GetDiffering()}
+	if ans.GetRaise() != nil {
+		out.Raising = true
+	}
+	return out, nil
+}
 
 // CallTimeout returns the per-RPC deadline unary calls run under when their
 // context carries none: what the provider block's call_timeout_seconds

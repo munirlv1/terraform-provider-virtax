@@ -99,9 +99,18 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"ready": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"resolves": schema.BoolAttribute{
 				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 		}),
 	}
@@ -150,6 +159,12 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// An unknown would convert to a zero value — port 0, mode "" — and the
+	// cluster would build a host out of it. Refuse before any RPC.
+	validateResolvedHost(plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	described := plan.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -185,6 +200,24 @@ func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		}}, func(h *client.Host) any { return hostState(ctx, h, &state) })
 }
 
+// validateResolvedHost refuses host values an RPC cannot represent: an
+// unknown mode would send "", an unknown port 0, an unknown wakes or
+// proxy_protocol the bool false.
+func validateResolvedHost(plan hostModel, diags *diag.Diagnostics) {
+	for name, bad := range map[string]func() bool{
+		"mode":           func() bool { return unknownString(plan.Mode) },
+		"port":           func() bool { return unknownInt64(plan.Port) },
+		"wakes":          func() bool { return unknownBool(plan.Wakes) },
+		"proxy_protocol": func() bool { return unknownBool(plan.ProxyProtocol) },
+		"machine_id":     func() bool { return unknownString(plan.MachineID) },
+	} {
+		if bad() {
+			diags.AddAttributeError(path.Root(name), "Unresolved create value",
+				name+" must be known before the host RPC; no host RPC was sent.")
+		}
+	}
+}
+
 func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state hostModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -193,17 +226,39 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 	id := plan.ID.ValueString()
-	described := plan.toClient(ctx, &resp.Diagnostics)
+	validateResolvedHost(plan, &resp.Diagnostics)
+	// The CONFIG carries what the user set; the plan also carries values
+	// inherited from prior state through Optional+Computed, and resending
+	// those would revert an out-of-band rename or resurrect labels someone
+	// removed between plan and apply. Merge the config's fields onto the
+	// object as the cluster holds it now.
+	var cfg hostModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	described := cfg.toClient(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	h, err := r.client.UpdateHost(ctx, id, described)
+	// Read the object fresh: the update carries what it actually holds plus
+	// what the configuration changed.
+	fresh, gerr := r.client.GetHost(ctx, id)
+	if gerr != nil {
+		resp.Diagnostics.AddError("Update host failed", gerr.Error())
+		return
+	}
+	merged := applyDescribed(&client.Described{
+		Name:   &fresh.Name,
+		Labels: fresh.Labels,
+		Tags:   fresh.Tags,
+	}, described)
+	h, err := r.client.UpdateHost(ctx, id, *merged)
 	if err != nil {
 		resp.Diagnostics.AddError("Update host failed", err.Error())
 		return
 	}
 	// Clearing machine_id detaches the host (to=nil), whatever port says; a
 	// port change re-points it, and a proxy_protocol change is set in place.
+	// The detach runs before any re-point so a plan that both narrows the
+	// route and clears it never re-points on the way down.
 	var next *client.Host
 	if emptyString(plan.MachineID) && !emptyString(state.MachineID) {
 		next, err = r.client.DetachHost(ctx, id)

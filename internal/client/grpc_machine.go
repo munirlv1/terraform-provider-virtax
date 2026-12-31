@@ -95,11 +95,17 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 			m.MaxMemory = most.GetMemory()
 		}
 		m.Kind = kindName(shape.GetKind())
+		var extraBlocks, extraNets []string
 		for _, dev := range shape.GetDevices() {
 			if block := dev.GetBlock(); block != nil {
 				if m.BootDiskID == "" || block.GetName() == "boot" {
 					m.BootDiskID = block.GetDisk()
+					continue
 				}
+				// A block device besides the boot disk: this provider has no
+				// resource for it, so its name travels back for readers to
+				// warn about instead of silently ignoring it.
+				extraBlocks = append(extraBlocks, block.GetName())
 			}
 		}
 		// Network, egress and address all come from the same device: the
@@ -107,16 +113,20 @@ func toMachine(p *clusterpb.Placed) (*Machine, error) {
 		// the network would pair a network with another device's IP.
 		for _, dev := range shape.GetDevices() {
 			if net := dev.GetNet(); net != nil {
-				m.NetworkID = net.GetNetwork()
-				egress, err := egressFromProto(net.GetEgress(), net.GetName())
-				if err != nil {
-					return nil, err
+				if m.NetworkID == "" && m.Egress == nil && m.NetAddress == "" {
+					m.NetworkID = net.GetNetwork()
+					egress, err := egressFromProto(net.GetEgress(), net.GetName())
+					if err != nil {
+						return nil, err
+					}
+					m.Egress = egress
+					m.NetAddress = net.GetAddress()
+					continue
 				}
-				m.Egress = egress
-				m.NetAddress = net.GetAddress()
-				break
+				extraNets = append(extraNets, net.GetName())
 			}
 		}
+		m.ExtraBlocks, m.ExtraNets = extraBlocks, extraNets
 	}
 	return m, nil
 }
@@ -214,6 +224,14 @@ func egressFromProto(e *machinepb.Egress, name string) (*Egress, error) {
 					rule.Ports = append(rule.Ports, PortOrRange{Port: p.Port})
 				case *machinepb.PortOrRange_Ports:
 					rule.Ports = append(rule.Ports, PortOrRange{From: p.Ports.GetFrom(), To: p.Ports.GetTo(), IsSpan: true})
+				default:
+					// A port entry whose oneof this build does not name —
+					// the legacy unset oneof carries no bytes, a future
+					// variant's wire bytes stay behind as unknown fields —
+					// must not drop out of the list: the mapped rules would
+					// show fewer ports than the cluster holds and an update
+					// would overwrite the policy without them.
+					return nil, fmt.Errorf("net device %s: egress rule %d has a port entry of a kind this provider does not know; upgrade the provider to read it", name, i)
 				}
 			}
 			out.Rules = append(out.Rules, rule)
@@ -373,7 +391,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 		if err != nil {
 			return nil, wrap("create machine", err)
 		}
-		return toMachine(placed)
+		m, terr := toMachine(placed)
+		if terr != nil {
+			return m, fmt.Errorf("create machine: %w", terr)
+		}
+		return m, nil
 	}
 	// One timeout covers follower startup, Create and the wait, so a stalled
 	// stream header or Create answer cannot outlive the configured wait.
@@ -394,9 +416,11 @@ func (c *grpcClient) CreateMachine(ctx context.Context, spec MachineSpec, waitRu
 	if err != nil {
 		return nil, wrap("create machine", err)
 	}
-	m, err := toMachine(placed)
-	if err != nil {
-		return nil, fmt.Errorf("create machine: %w", err)
+	// Keep the created machine on a translation error so the provider can
+	// still record its ID in state and destroy can clean it up.
+	m, terr := toMachine(placed)
+	if terr != nil {
+		return m, fmt.Errorf("create machine: %w", terr)
 	}
 	asked := clusterpb.Doing_DOING_START
 	// Keep the created machine when the wait fails, so the provider can
@@ -477,6 +501,15 @@ func (c *grpcClient) waitFollowedPhase(ctx, parent context.Context, follower *ma
 	check := func() (*Machine, bool, error) {
 		placed, err := get()
 		if err != nil {
+			// A transient poll failure (a server blip mid-wait) must not end
+			// the wait: the machine may reach its phase a moment later, and
+			// the wait's whole job is to outlive such blips. retried()
+			// already retried the single Get; this keeps polling until the
+			// wait's own deadline answers. Only a non-transient error (or
+			// the deadline) ends the wait.
+			if transient(err) && ctx.Err() == nil {
+				return m, false, nil
+			}
 			return m, false, err
 		}
 		cur, done, err := judge(placed)

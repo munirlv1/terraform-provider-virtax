@@ -4,16 +4,23 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	providerschema "github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
+
+// minimumClusterBuild is the virtax build this provider is verified
+// against: a cluster reporting an older build gets a Configure warning.
+const minimumClusterBuild = "0.1.26"
 
 type virtaxProvider struct {
 	version string
@@ -48,7 +55,9 @@ func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 				Description: "Cluster API address, as vx takes it: \"https://api.example.com\" for TLS on 443 " +
 					"through an ingress node from outside, \"https://host:port\" for TLS on another port, a " +
 					"bare host or IP for plain gRPC on 7400 to a control node inside the cluster network, " +
-					"or host:port. Defaults to VIRTAX_API.",
+					"or host:port. Defaults to VIRTAX_API. gRPC dials the endpoint directly: no HTTP(S)_PROXY " +
+					"or NO_PROXY variable is honored, so a tunnel must be a network-level one (wireguard, " +
+					"ssh -L) rather than an HTTP proxy.",
 			},
 			"api_key": providerschema.StringAttribute{
 				Optional:  true,
@@ -71,13 +80,16 @@ func (p *virtaxProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 			"wait_timeout_seconds": providerschema.Int64Attribute{
 				Optional: true,
 				Description: "How long create/update waits for a disk, point or host to become ready and " +
-					"for a machine to reach its phase. Default 600; 0 also means 600 (there is no no-wait setting).",
+					"for a machine to reach its phase. Default 600; 0 also means 600 (there is no no-wait setting). " +
+					"A negative value is refused.",
+				Validators: []validator.Int64{intAtLeast{0}},
 			},
 			"call_timeout_seconds": providerschema.Int64Attribute{
 				Optional: true,
 				Description: "How long one unary RPC may take when the call carries no deadline of its own " +
 					"(a Get, Create, Update or Delete that the server accepts but never answers fails the " +
-					"apply instead of hanging it). Default 300; 0 also means 300.",
+					"apply instead of hanging it). Default 300; 0 also means 300. A negative value is refused.",
+				Validators: []validator.Int64{intAtLeast{0}},
 			},
 		},
 	}
@@ -114,6 +126,26 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		)
 		return
 	}
+	// A negative timeout is a typo, not a request for the default: refuse it
+	// where it is written instead of quietly waiting 600s. Zero keeps the
+	// default — documented, and the only way to "unset".
+	for _, t := range []struct {
+		name  string
+		value types.Int64
+	}{
+		{"wait_timeout_seconds", cfg.WaitTimeoutSeconds},
+		{"call_timeout_seconds", cfg.CallTimeoutSeconds},
+	} {
+		if !t.value.IsNull() && !t.value.IsUnknown() && t.value.ValueInt64() < 0 {
+			resp.Diagnostics.AddAttributeError(
+				path.Root(t.name), "Negative timeout",
+				fmt.Sprintf("%s is %d, but a timeout cannot be negative. Set it to a positive number of "+
+					"seconds, or remove the attribute for the default.", t.name, t.value.ValueInt64()))
+		}
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	wait := 600 * time.Second
 	if !cfg.WaitTimeoutSeconds.IsNull() && cfg.WaitTimeoutSeconds.ValueInt64() > 0 {
 		wait = time.Duration(cfg.WaitTimeoutSeconds.ValueInt64()) * time.Second
@@ -132,6 +164,34 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot configure virtax client", err.Error())
 		return
+	}
+	// Ask the cluster who it is before the first resource call: a wrong
+	// endpoint fails here with a version read instead of failing per-resource
+	// or, worse, applying against the wrong cluster. An unreachable version
+	// RPC is a warning, not an error — some smoke targets serve machines only.
+	vctx, vcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer vcancel()
+	ver, verr := c.ClusterVersion(vctx)
+	if verr != nil {
+		resp.Diagnostics.AddWarning("Cluster version unavailable",
+			"the cluster did not answer a Version call ("+verr.Error()+"), so the provider cannot confirm "+
+				"it speaks to the intended virtax cluster; the first resource call will say more.")
+	} else {
+		if ver.Build != "" && ver.Build < minimumClusterBuild {
+			resp.Diagnostics.AddWarning("virtax cluster is older than what this provider is verified against",
+				fmt.Sprintf("the cluster at %q reports build %s, this provider is verified against %s and later. "+
+					"Older clusters may reject calls this provider makes or answer them differently.",
+					endpoint, ver.Build, minimumClusterBuild))
+		}
+		if ver.Raising {
+			resp.Diagnostics.AddWarning("virtax cluster is mid-upgrade",
+				fmt.Sprintf("the cluster at %q reports differing node builds (%s) with a raise in progress; "+
+					"some nodes apply newer rules than others. Expect flaky answers until the upgrade settles.",
+					endpoint, strings.Join(ver.Differing, ", ")))
+		}
+		resp.Diagnostics.AddWarning("Cluster identity",
+			fmt.Sprintf("talking to virtax %s (rules %d) at %q — confirm this is the intended cluster.",
+				ver.Build, ver.Rules, endpoint))
 	}
 	if c.Plaintext() {
 		if !cfg.RequireTLS.IsNull() && cfg.RequireTLS.ValueBool() {

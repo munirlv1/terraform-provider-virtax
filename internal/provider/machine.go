@@ -114,6 +114,7 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"disk_id": schema.StringAttribute{
 				Optional:      true,
 				PlanModifiers: replace,
+				Validators:    []validator.String{nonEmptyString{hint: "omit disk_id to fork without naming a disk (point_id still needs one)"}},
 				Description:   "Boot disk ID, e.g. from virtax_disk. Required for direct boot and fork; for a fork, set it to a copy of the point's frozen boot disk.",
 			},
 			"point_id": schema.StringAttribute{
@@ -172,34 +173,42 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"command": schema.ListAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
+				Validators:  []validator.List{nonNullStringElements{}},
 				PlanModifiers: []planmodifier.List{
 					requiresReplaceUnlessEmpty{},
 				},
-				Description: "Command to run inside an oci machine, over what its image says.",
+				Description: "Command to run inside an oci machine, over what its image says. Sensitive: a command line often carries hosts, paths or connection strings.",
 			},
 			"args": schema.ListAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
+				Validators:  []validator.List{nonNullStringElements{}},
 				PlanModifiers: []planmodifier.List{
 					requiresReplaceUnlessEmpty{},
 				},
+				Description: "Arguments for the command. Sensitive for the same reason: arguments often carry hosts, tokens or paths.",
 			},
 			"env": schema.MapAttribute{
 				Optional:    true,
+				Sensitive:   true,
 				ElementType: types.StringType,
-				Validators:  []validator.Map{envVarName{}},
+				Validators:  []validator.Map{envVarName{}, nonNullStringElements{}},
 				PlanModifiers: []planmodifier.Map{
 					requiresReplaceUnlessEmpty{},
 				},
 				Description: "Environment variables for an oci machine. Names must be valid environment " +
 					"variable names (start with a letter or _, then letters, digits, _): the cluster " +
-					"stores anything, but nothing else is usable as $NAME inside the machine.",
+					"stores anything, but nothing else is usable as $NAME inside the machine. Sensitive: " +
+					"values may carry tokens; store-managed secrets (env_secret, secret_files) are the " +
+					"stronger path and never enter the provider's state.",
 			},
 			"env_secret": schema.MapAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
-				Validators:  []validator.Map{envVarName{}},
+				Validators:  []validator.Map{envVarName{}, nonNullStringElements{}, eachMapValue{secretRefFormat{}}},
 				PlanModifiers: []planmodifier.Map{
 					requiresReplaceUnlessEmpty{},
 				},
@@ -211,6 +220,7 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"env_from": schema.ListAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
+				Validators:  []validator.List{nonNullStringElements{}},
 				PlanModifiers: []planmodifier.List{
 					requiresReplaceUnlessEmpty{},
 				},
@@ -225,22 +235,33 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "Secrets mounted as files inside the machine. Each names a path, a " +
 					"STORE/SECRET to take the file's contents from, and an optional mode (octal, " +
 					"e.g. \"0400\") and user. An empty user is the cluster's no-user and is kept " +
-					"in state.",
+					"in state. An omitted mode sends 0400, so the mounted secret is not readable " +
+					"by every user on the machine.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
-						"path":   schema.StringAttribute{Required: true, Description: "Path of the file, e.g. /run/secrets/db."},
-						"secret": schema.StringAttribute{Required: true, Description: "The secret, STORE/SECRET."},
+						"path": schema.StringAttribute{
+							Required:    true,
+							Validators:  []validator.String{nonEmptyString{}, absolutePath{}},
+							Description: "Path of the file, e.g. /run/secrets/db.",
+						},
+						"secret": schema.StringAttribute{
+							Required:    true,
+							Validators:  []validator.String{nonEmptyString{}, secretRefFormat{}},
+							Description: "The secret, STORE/SECRET.",
+						},
 						"mode": schema.StringAttribute{
 							Optional:    true,
 							Validators:  []validator.String{octalMode{}},
-							Description: "Octal mode such as \"0400\". Omitted is the cluster's 0644 default; a cluster that reports that default back is kept equal to an omitted mode and plans no replacement.",
+							Description: "Octal mode such as \"0400\". Omitted sends the provider's 0400 default, read-only to the file's owner, instead of the cluster's group- and world-readable 0644; a cluster that reports the sent mode back is kept equal to an omitted mode and plans no replacement.",
 						},
 						"user": schema.StringAttribute{
 							Optional:    true,
+							Validators:  []validator.String{secretFileUser{}},
 							Description: "User that may read it.",
 						},
 					},
 				},
+				Validators: []validator.List{secretFilesList{}},
 			},
 			"network_id": schema.StringAttribute{
 				Optional:      true,
@@ -310,15 +331,27 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "Whether the machine should be running. Defaults to true. Apply starts/stops it and waits for the phase.",
 			},
 			"phase": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					// Computed-only: between plan and apply nothing changes it,
+					// so an unknown reads as the last known value instead of a
+					// spurious diff on every unrelated plan.
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "stopped, running, paused or hibernated, as last read.",
 			},
 			"on": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Worker node the machine is placed on.",
 			},
 			"ip_address": schema.StringAttribute{
-				Computed:    true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 				Description: "Address of the first net device, when assigned.",
 			},
 		}),
@@ -351,6 +384,13 @@ func (r *machineResource) ValidateConfig(ctx context.Context, req resource.Valid
 				fmt.Sprintf("%q is set in both env and env_secret; set it in one or the other.", name))
 		}
 	}
+
+	// A fork (a create with point_id, including a replacement whose config
+	// names one) cannot carry ceilings: the cluster's FromPoint has no size
+	// ceiling field. Rejecting it here, at plan, keeps the failure before any
+	// destroy of the replaced machine — the create-side check runs too late
+	// to save the old object.
+	validateMachineCeilings(cfg, &resp.Diagnostics)
 
 	// Boot source: disk_id alone boots it (OCI or EFI); point_id forks and
 	// also needs disk_id as the copied boot disk. Neither is an error the
@@ -499,6 +539,118 @@ func validateMachineCeilings(cfg machineModel, diags *diag.Diagnostics) {
 	}
 }
 
+// anyEnvironmentConfigured reports whether any environment attribute is
+// configured, even to a value the plan has not resolved yet: an EFI create
+// refuses them all the same, whatever they would have held.
+func anyEnvironmentConfigured(plan machineModel) bool {
+	configured := func(v attr.Value) bool { return v != nil && !v.IsNull() }
+	return configured(plan.Env) || configured(plan.EnvSecret) ||
+		configured(plan.EnvFrom) || configured(plan.SecretFiles)
+}
+
+// machinePlansReplacement mirrors the replace-time plan modifiers on the
+// attributes that force replacement, so ModifyPlan can tell a planned
+// replacement from an in-place update. It runs after the schema's own plan
+// modification, so unknown values a modifier pinned to state already read as
+// the state value here. A create (null prior state) and a destroy (null
+// plan) are not replacements; the caller checks both raws first.
+func machinePlansReplacement(cfg, plan, state machineModel) bool {
+	// disk_id, max_cpus, max_memory_bytes: plain RequiresReplace.
+	if !plan.DiskID.Equal(state.DiskID) || !plan.MaxCPUs.Equal(state.MaxCPUs) ||
+		!plan.MaxMemory.Equal(state.MaxMemory) {
+		return true
+	}
+	// point_id: adoptOriginWhenEmpty adopts a configured origin in place.
+	stateAbsent := state.PointID.IsNull() || !state.PointID.IsUnknown() && state.PointID.ValueString() == ""
+	if !stateAbsent && (plan.PointID.IsUnknown() || !plan.PointID.Equal(state.PointID)) {
+		return true
+	}
+	// kind: machineKindRequiresReplace plans the replacement when an
+	// explicitly configured unknown may resolve to the other kind.
+	if !emptyString(cfg.PointID) && cfg.Kind.IsUnknown() {
+		return true
+	}
+	if !plan.Kind.Equal(state.Kind) {
+		return true
+	}
+	// network_id: requiresReplaceUnlessEmptyString.
+	if !plan.NetworkID.Equal(state.NetworkID) &&
+		!(state.NetworkID.IsNull() && explicitlyEmptyString(cfg.NetworkID)) &&
+		!(explicitlyEmptyString(state.NetworkID) && cfg.NetworkID.IsNull() && plan.NetworkID.IsNull()) {
+		return true
+	}
+	// command, args, env_from: requiresReplaceUnlessEmpty on lists.
+	for _, pair := range [][3]types.List{
+		{cfg.Command, plan.Command, state.Command},
+		{cfg.Args, plan.Args, state.Args},
+		{cfg.EnvFrom, plan.EnvFrom, state.EnvFrom},
+	} {
+		if listReplacesUnlessEmpty(pair[0], pair[1], pair[2]) {
+			return true
+		}
+	}
+	// env, env_secret: requiresReplaceUnlessEmpty on maps.
+	for _, pair := range [][3]types.Map{
+		{cfg.Env, plan.Env, state.Env},
+		{cfg.EnvSecret, plan.EnvSecret, state.EnvSecret},
+	} {
+		if mapReplacesUnlessEmpty(pair[0], pair[1], pair[2]) {
+			return true
+		}
+	}
+	// secret_files: requiresReplaceUnlessEmptyOrEmptyUser.
+	return secretFilesReplaces(cfg.SecretFiles, plan.SecretFiles, state.SecretFiles)
+}
+
+// listReplacesUnlessEmpty is the decision requiresReplaceUnlessEmpty made for
+// one list attribute during schema plan modification. It is repeated here
+// because the framework hands the resource's ModifyPlan a fresh
+// RequiresReplace: the attribute-level decisions are not visible in it.
+func listReplacesUnlessEmpty(cfg, plan, state types.List) bool {
+	if plan.IsUnknown() {
+		return !cfg.IsNull()
+	}
+	if state.IsNull() && explicitlyEmptyList(cfg) {
+		return false
+	}
+	if explicitlyEmptyList(state) && cfg.IsNull() && plan.IsNull() {
+		return false
+	}
+	return !plan.Equal(state)
+}
+
+// mapReplacesUnlessEmpty is listReplacesUnlessEmpty for a map attribute.
+func mapReplacesUnlessEmpty(cfg, plan, state types.Map) bool {
+	if plan.IsUnknown() {
+		return !cfg.IsNull()
+	}
+	if state.IsNull() && explicitlyEmptyMap(cfg) {
+		return false
+	}
+	if explicitlyEmptyMap(state) && cfg.IsNull() && plan.IsNull() {
+		return false
+	}
+	return !plan.Equal(state)
+}
+
+// secretFilesReplaces is the decision requiresReplaceUnlessEmptyOrEmptyUser
+// made for secret_files, empty-user and default-mode convergence included.
+func secretFilesReplaces(cfg, plan, state types.List) bool {
+	if plan.IsUnknown() {
+		return !cfg.IsNull()
+	}
+	if state.IsNull() && explicitlyEmptyList(cfg) {
+		return false
+	}
+	if explicitlyEmptyList(state) && cfg.IsNull() && plan.IsNull() {
+		return false
+	}
+	if secretFilesDifferOnlyByEmptyUser(plan, state) {
+		return false
+	}
+	return !plan.Equal(state)
+}
+
 func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if resp.Diagnostics.HasError() || req.Plan.Raw.IsNull() {
 		return
@@ -593,6 +745,31 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 			plan.MaxMemory = plan.MemoryBytes
 			if fork {
 				plan.MaxMemory = types.Int64Unknown()
+			}
+		}
+	}
+	// A replacement (an update whose plan Terraform will destroy-and-recreate)
+	// runs the machine's create-side validations here, before any destroy:
+	// a create-only failure discovered at apply would have already removed
+	// the replaced machine. This is the last chance to fail the plan while
+	// the existing machine is still intact. The per-attribute replace
+	// decisions are not visible to this method — the framework collects them
+	// separately — so machinePlansReplacement repeats the replace-time
+	// modifiers' decisions from the plan and state in hand. A create (null
+	// prior state) and a destroy (null plan) are not replacements.
+	if !req.State.Raw.IsNull() && !req.Plan.Raw.IsNull() {
+		var state machineModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if !resp.Diagnostics.HasError() && machinePlansReplacement(cfg, plan, state) {
+			env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
+			validateResolvedCreateRequest(plan, cfg, &resp.Diagnostics)
+			validateNonOCICreate(plan, env, &resp.Diagnostics)
+			validateMachineCeilings(plan, &resp.Diagnostics)
+			if !resp.Diagnostics.HasError() && !emptyString(plan.PointID) {
+				// The same fork-shape check Create makes before its mutation,
+				// against the point as it stands now: a fork replacement that
+				// cannot be created is stopped at plan.
+				validateForkCreate(ctx, cfg, plan, env, r.client, &resp.Diagnostics)
 			}
 		}
 	}
@@ -928,9 +1105,18 @@ func machineEnvironmentFromPlan(ctx context.Context, plan machineModel, diags *d
 				diags.AddAttributeError(path.Root("secret_files"), "Invalid secret reference", err.Error())
 				continue
 			}
+			// An omitted mode sends the provider's 0400 default rather than
+			// the cluster's world-readable 0644: the file holds a secret, so
+			// read-only to its owner is the safe spelling. A cluster that
+			// reports the sent mode back converges through the mode leg of
+			// secretFilesDifferOnlyByEmptyUser.
+			mode := f.Mode.ValueString()
+			if f.Mode.IsNull() {
+				mode = secretFileDefaultMode
+			}
 			sf := client.SecretFile{
 				Path: f.Path.ValueString(), Secret: r,
-				Mode: f.Mode.ValueString(), User: f.User.ValueString(),
+				Mode: mode, User: f.User.ValueString(),
 			}
 			env.Files = append(env.Files, sf)
 		}
@@ -1013,8 +1199,27 @@ func resolvedStringList(ctx context.Context, list types.List, where path.Path, d
 	return listStrings(ctx, list, diags)
 }
 
+// environmentEmpty reports whether an environment carries nothing at all. An
+// explicitly empty configuration (env = {}) also lands here — but on a fork
+// that is a *decision* to send no variables, and the cluster cannot tell a
+// clearing from an inheritance in a FromPoint start, which has no Inside
+// field at all. The distinction lives in the plan: envConfigured reports
+// that the configuration named the empty set, and the fork then runs the
+// environment RPC with an empty set instead of silently inheriting.
 func environmentEmpty(e client.MachineEnvironment) bool {
 	return len(e.Env) == 0 && len(e.EnvFrom) == 0 && len(e.Files) == 0
+}
+
+// envConfigured reports whether the plan's environment attributes name their
+// values explicitly (including an explicit empty set) rather than omitting
+// them: an empty-but-configured env on a fork clears, an omitted one
+// inherits.
+func envConfigured(plan machineModel) bool {
+	configured := func(v attr.Value) bool {
+		return v != nil && !v.IsNull() && !v.IsUnknown()
+	}
+	return configured(plan.Env) || configured(plan.EnvSecret) ||
+		configured(plan.EnvFrom) || configured(plan.SecretFiles)
 }
 
 // validateResolvedEnvironment catches an env/env_secret key collision that was
@@ -1090,14 +1295,19 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	// FromEfi and FromPoint have no Inside field. OCI already received the
 	// full environment above; other boot kinds retain the stop/set/start path.
 	// A post-create stop must wait for the initial start to settle first.
+	// An explicitly empty configuration on a fork (env = {} with no other
+	// environment attribute) is a decision, not an omission: the fork runs
+	// the environment RPC with the empty set, clearing what the point
+	// captured, instead of silently inheriting it.
 	fork := !emptyString(plan.PointID)
+	forkClearsEnv := fork && environmentEmpty(env) && envConfigured(plan)
 	postCreateEnv := fork && !environmentEmpty(env)
 	runningCreate := !postCreateEnv && plan.Running.ValueBool()
 	m, err := r.client.CreateMachine(ctx, spec, runningCreate)
-	environmentConfirmed := !fork || environmentEmpty(env)
-	if m != nil && err == nil && (postCreateEnv || !plan.Running.ValueBool()) {
+	environmentConfirmed := !fork || environmentEmpty(env) || forkClearsEnv
+	if m != nil && err == nil && (postCreateEnv || forkClearsEnv || !plan.Running.ValueBool()) {
 		var confirmed bool
-		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv)
+		m, confirmed, err = r.applyCreateEnvironment(ctx, m, env, plan.Running.ValueBool(), postCreateEnv || forkClearsEnv)
 		environmentConfirmed = confirmed
 	}
 	if m != nil {
@@ -1183,6 +1393,36 @@ func (r *machineResource) Read(ctx context.Context, req resource.ReadRequest, re
 	if err != nil {
 		resp.Diagnostics.AddError("Read machine failed", err.Error())
 		return
+	}
+	// A machine without a boot disk can no longer boot: whatever removed the
+	// disk out of band left a machine this resource cannot restart or
+	// resize meaningfully. That is drift, not a vanished resource — the
+	// machine itself is still there, so the read does not drop it and does
+	// not fail: it reports, and the state keeps describing the machine as
+	// it is.
+	if m.BootDiskID == "" {
+		resp.Diagnostics.AddWarning("Boot disk is gone",
+			fmt.Sprintf("the machine's boot disk is no longer attached (the cluster reports no boot disk for %s): "+
+				"it may have been removed out of band. The machine can no longer start. Remove the machine, or "+
+				"re-point it at a new disk, outside this resource — neither is something an update can do.",
+				m.ID))
+	}
+	// Devices besides the boot disk and the first net device are real
+	// cluster state this provider cannot see, update or remove: a machine
+	// that carries them warns loudly instead of letting a plan that says
+	// "one disk, one net" stand in for a machine that holds more.
+	if len(m.ExtraBlocks) > 0 || len(m.ExtraNets) > 0 {
+		detail := "the cluster reports devices on this machine outside this resource's boot disk (disk_id) and " +
+			"first net device (network_id):"
+		if len(m.ExtraBlocks) > 0 {
+			detail += "\n  block devices: " + strings.Join(m.ExtraBlocks, ", ")
+		}
+		if len(m.ExtraNets) > 0 {
+			detail += "\n  net devices: " + strings.Join(m.ExtraNets, ", ")
+		}
+		detail += "\nThey are not managed by this resource: plans and applies neither read, change nor remove " +
+			"them. Manage them with vx (or the API), or replace the machine without them."
+		resp.Diagnostics.AddWarning("Machine holds unmanaged devices", detail)
 	}
 	says, err := r.imageSays(ctx, m)
 	if err != nil {
@@ -1311,6 +1551,36 @@ func (r *machineResource) restorePhase(ctx context.Context, id, phase string, cu
 	return fresh, err
 }
 
+// egressNarrows reports whether moving from the machine's current policy to
+// the planned one takes access away: allow-all to anything else, or rules to
+// rules that stop allowing some block they used to allow. A narrowing must
+// land before the machine is started, resumed or woken, so it is never up
+// with the door still open.
+func egressNarrows(before, after client.Egress) bool {
+	beforeAll := before.Everything != nil && *before.Everything
+	afterAll := after.Everything != nil && *after.Everything
+	if afterAll {
+		return false // anything to allow-all is a widening
+	}
+	if beforeAll {
+		return true
+	}
+	// Rules to rules: narrowed when a block the old rules allowed is no
+	// longer allowed by the new ones.
+	old := map[string]struct{}{}
+	for _, r := range before.Rules {
+		if r.Action == "allow" {
+			old[r.To+"\x00"+r.Protocol] = struct{}{}
+		}
+	}
+	for _, r := range after.Rules {
+		if r.Action == "allow" {
+			delete(old, r.To+"\x00"+r.Protocol)
+		}
+	}
+	return len(old) > 0
+}
+
 func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state machineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -1432,6 +1702,24 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 	change := phaseChange(plan.Running.ValueBool(), m, resize)
+	// A narrower egress policy must be confirmed before the machine is
+	// brought up: started, resumed or woken. Widening keeps the cluster's
+	// order so a failed phase move does not stand between the plan and the
+	// policy it asked for.
+	if change != "" && change != "stop" && m.Egress != nil {
+		narrowing := egressNarrows(*m.Egress, *egress)
+		if narrowing && egressChanged(plan, m) {
+			next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
+			if next != nil {
+				m = next
+				egress = nil // already confirmed
+			}
+			if egressErr != nil {
+				fail("Set machine egress failed", egressErr)
+				return
+			}
+		}
+	}
 	var phaseErr error
 	switch change {
 	case "start":
@@ -1515,7 +1803,7 @@ func (r *machineResource) Update(ctx context.Context, req resource.UpdateRequest
 			}
 		}
 	}
-	if egressChanged(plan, m) {
+	if egress != nil && egressChanged(plan, m) {
 		next, egressErr := r.client.SetMachineEgress(ctx, id, "net0", egress)
 		if next != nil {
 			m = next

@@ -1,5 +1,13 @@
 # terraform-provider-virtax
 
+> **Unofficial community provider.** Not affiliated with, endorsed by, or
+> produced by virtax's developers; "virtax" is used to describe what the
+> provider manages. It tracks the cluster's public control API and is
+> verified against virtax **0.1.26** (older clusters warn at configure
+> time). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> is a plain gRPC plugin and nothing in it is Terraform-specific, but the
+> CI matrix and the registry listing only cover Terraform.
+
 [![CI](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml/badge.svg)](https://github.com/munirlv1/terraform-provider-virtax/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/munirlv1/terraform-provider-virtax?sort=semver)](https://github.com/munirlv1/terraform-provider-virtax/releases/latest)
 [![Registry](https://img.shields.io/badge/registry-munirlv1%2Fvirtax-844FBA?logo=terraform)](https://registry.terraform.io/providers/munirlv1/virtax)
@@ -7,6 +15,28 @@
 
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-light.svg#gh-light-mode-only)
 ![Architecture: Terraform drives the provider, which calls the virtax control API over gRPC to manage cluster resources](.github/assets/architecture-dark.svg#gh-dark-mode-only)
+
+## Contents
+
+- [This AI agent has root. Just not on production.](#this-ai-agent-has-root-just-not-on-production)
+- [The problem](#the-problem)
+- [What this provider is](#what-this-provider-is)
+- [Quickstart](#quickstart)
+- [Fork a machine from a point](#fork-a-machine-from-a-point)
+- [Demo](#demo)
+- [Hackathon scope and verification](#hackathon-scope-and-verification)
+- [Architecture](#architecture)
+- [Importing existing resources](#importing-existing-resources)
+- [Resources](#resources)
+- [Secrets, registry credentials, SSH keys](#secrets-registry-credentials-ssh-keys)
+- [Pins, resize, and import by name](#pins-resize-and-import-by-name)
+- [Performance](#performance)
+- [Data sources](#data-sources)
+- [Example stacks](#example-stacks)
+- [Packaging](#packaging)
+- [Limitations](#limitations)
+- [Development](#development)
+- [License](#license)
 
 ## This AI agent has root. Just not on production.
 
@@ -47,7 +77,11 @@ the exact task, agent command, and check it ran under); `name`, `labels` and
 resource "virtax_proven_change" "marker" {
   machine_id    = virtax_machine.target.id
   task          = "Make /var/lib/demo/marker on this machine say changed-by-proven-demo."
-  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  # The agent's key is NOT put in the prompt or the command line: it travels
+  # on the agent's stdin (task, credentials marker, keys). The command below
+  # strips the credentials section before the prompt, so the key never lands
+  # in argv, `ps`, or the prompt itself.
+  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\""
   check = <<-EOT
     content=$(cat /var/lib/demo/marker 2>/dev/null)
     test "$content" = changed-by-proven-demo || { echo "marker says '$content'"; exit 1; }
@@ -61,7 +95,8 @@ resource "virtax_proven_change" "marker" {
 The runnable stack behind this example,
 [`examples/proven-change`](examples/proven-change), proves without an LLM, a
 key, or the network by using a deterministic TEST AGENT; swap its
-`agent_command` for a real one and nothing else changes. The full reference is
+`agent_command` for a real one that reads the task and credentials from
+stdin, and nothing else changes. The full reference is
 [`docs/resources/proven_change.md`](docs/resources/proven_change.md).
 
 ### What this honestly is
@@ -69,7 +104,11 @@ key, or the network by using a deterministic TEST AGENT; swap its
 - **The proof is only as good as the check.** proven_change proves that the
   script's change passed this one `check` on forks and in production —
   nothing more. A loose check makes a hollow proof; writing a check that can
-  only pass on the wanted end state is the human's part of the deal.
+  only pass on the wanted end state is the human's part of the deal. The
+  full honest-limits list — script can manipulate the check, external
+  payloads the proof does not bind, snapshots as untrusted agent input, no
+  proof expiry — is in
+  [`docs/resources/proven_change.md`](docs/resources/proven_change.md#honest-limits).
 - **Forks carry the machine's secrets.** A fork boots from a copy of the
   point, so whatever the target machine holds rides along on every fork.
   That is why the demo stack proves on a throwaway replica — a bare alpine
@@ -82,13 +121,15 @@ key, or the network by using a deterministic TEST AGENT; swap its
 - **Credentials are handled, not hidden.** The agent's LLM and SSH keys come
   from the provider's environment (`VIRTAX_AGENT_LLM_KEY`,
   `VIRTAX_AGENT_SSH_KEY`), travel to the agent on stdin, and a script or
-  output that carries one is rejected before anything is proven.
+  verify output whose exact bytes carry one is rejected before anything is
+  proven.
 
 Verified against virtax **0.1.26 (rules 14)** on 2026-12-29: the live
 acceptance suite ran green end to end (26 scenarios, `ACCEPTANCE-OK`) plus a
 full deterministic `virtax_proven_change` live cycle — prove, promote,
-no-op re-assert, labels change in place, destroy with a clean inventory
-(that scenario now lives in `scripts/acceptance.sh`, as scenario 27). The
+no-op re-assert, labels change in place, destroy with a clean inventory —
+run on the same cluster on 2026-12-30 (that scenario now lives in
+`scripts/acceptance.sh`, as the suite's 25th of 27). The
 provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
 verification are below, in "Hackathon scope and verification".
@@ -136,13 +177,17 @@ objects by `id` or by `name`.
 ## Quickstart
 
 Prerequisite: a running virtax cluster you can reach, with an API key
-(`vx key create`, or the operator key). Terraform 1.5+.
+(`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
+The provider is verified against virtax **0.1.26**; older clusters warn at
+configure time.
 
 ```hcl
 terraform {
+  required_version = ">= 1.5.0"
   required_providers {
     virtax = {
-      source = "munirlv1/virtax"
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
     }
   }
 }
@@ -200,7 +245,10 @@ cd examples/demo && terraform apply
 
 The override value is the directory containing `terraform-provider-virtax`,
 not the executable's path. Replace `/absolute/path/to/repository` above with
-the directory where the build command placed the binary.
+the directory where the build command placed the binary. Other documentation
+uses the same file: point `TF_CLI_CONFIG_FILE` at this one `/tmp/dev.tfrc`
+everywhere (the acceptance suite and `scripts/benchmark.sh` require the
+variable to be set; CI creates its own `dev.tfrc` in the workspace).
 
 ## Fork a machine from a point
 
@@ -278,7 +326,7 @@ The hackathon included verification work, with the following scope and limits:
 - The live acceptance suite,
   [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 27 scenario
   sections including the demo stack and the full `virtax_proven_change`
-  live cycle), applies real resources against a cluster
+  live cycle as the suite's 25th), applies real resources against a cluster
   you provide and is run manually
   ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
   not on every push. Most scenarios end with a clean plan and a destroy;
@@ -311,7 +359,8 @@ The hackathon included verification work, with the following scope and limits:
   active), and again against virtax 0.1.26 on 2026-12-29 (all 26
   scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 14
   active), with the `virtax_proven_change` live cycle added to the suite
-  afterwards and run green against the same cluster (scenario 27); no
+  afterwards and run green against the same cluster on 2026-12-30 (the
+  suite's 25th scenario of 27); no
   logs or
   other artifacts are retained. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
@@ -350,7 +399,10 @@ Design choices:
   (`api_key` or `VIRTAX_API_KEY`), not resource-state attributes. Secret store
   values are write-only and `Sensitive`; the API reads back names only.
   Registry credentials store a secret reference, not its password. Secret-store
-  values still live in Terraform state — encrypt state at rest. `Sensitive`
+  values still live in Terraform state — encrypt state at rest, and put state
+  in a remote backend with locking before the first apply (the
+  [getting-started guide](docs/guides/getting-started.md) walks through the
+  setup). `Sensitive`
   controls Terraform's normal rendering, not arbitrary server errors or debug
   logs. A machine's plaintext `env` map is **not** `Sensitive`: its values are
   in state in the clear (use `env_secret` for anything that must not be).
@@ -424,6 +476,10 @@ kept. `virtax_disk` and `virtax_point` also take `pinned` (see below).
 `egress_rules`:
 
 ```hcl
+# This is NOT an allowlist: rules run in order and traffic no rule matches is
+# LET OUT. The two rules below deny SMTP and pin inside traffic — everything
+# else still leaves. To restrict for real, end the list with a deny to
+# 0.0.0.0/0, or set egress_all = false with the rules you need kept.
 resource "virtax_machine" "web" {
   name       = "web"
   disk_id    = virtax_disk.nginx.id
@@ -635,9 +691,11 @@ same name, the data source returns an error asking for the `id` instead.
   boot disk, and forks a second machine from the point.
 - `examples/incident-fork` — preserves an affected machine as a point, forks
   an analysis machine from it, and keeps the machine's public port a
-  detachable resource a second configuration can read by name.
+  detachable resource a second read-only configuration can check by name
+  (the fork is NOT put on the affected machine's public address; see the
+  note in its main.tf).
 - `examples/migration-dry-run` — captures the app machine before a migration
-  and rehearses the steps on a fork, leaving the app machine untouched.
+  and rehearses the steps on a fork, leaving the app machine unmutated.
 - `examples/pr-preview` — a per-PR preview machine behind a public port, with
   a fork of the last known-good build to compare against; one stack per PR
   number.
@@ -660,6 +718,14 @@ same name, the data source returns an error asking for the `id` instead.
 - [`LICENSE`](LICENSE) — Apache-2.0, with proto attribution to
   `boxd-sh/virtax` / Azin Tech in `proto/NOTICE`.
 - `demo.mp4` — a 54-second terminal-style demo video, in the repository root.
+  It is a historical recording, not re-verified against the current provider.
+  To replace it: run `scripts/acceptance.sh` (its `demo` scenario is the
+  scripted walkthrough), capture the run with a terminal recorder
+  (`asciinema rec` + `agg demo.cast demo.mp4`, or `ffmpeg -f x11grab` over a
+  tmux pane), keep it under ~10 MiB, and attach it to the GitHub release when
+  tagging (a `gh release upload v0.x.y demo.mp4 --clobber` after GoReleaser's
+  step, or as part of the same release draft). The README embeds the release
+  asset URL, so the new file must carry the same name.
 
 Published on the Terraform Registry as
 [`munirlv1/virtax`](https://registry.terraform.io/providers/munirlv1/virtax).
@@ -670,7 +736,8 @@ Published on the Terraform Registry as
   virtax cluster's control API; it does not install or bootstrap a cluster
   (that is `virtaxinstall`'s job).
 - **Resource coverage.** Networks, disks, machines, points, hosts, public
-  ports, secret stores, SSH keys, and registry credentials are implemented,
+  ports, secret stores, SSH keys, registry credentials, and proven changes
+  are implemented,
   plus `egress_all`/`egress_rules` on `virtax_machine`. Gateways (as their own
   resource), zones, certificates, machine move/back, and EFI-specific options
   are not exposed yet; a gateway is managed with `vx` and its keys with
@@ -688,7 +755,9 @@ Published on the Terraform Registry as
   the resource already holds — the cluster is not asked to clear it. This is
   Terraform's plan behavior for Optional+Computed, and it matters where a
   clear is meaningful: removing `users` from a `virtax_ssh_key` leaves the
-  authorized users in place; clearing `env` on a `virtax_machine` is a
+  authorized users in place (and an *omitted* `users` on a new key means ANY
+  user may sign in — an explicit `users = []` authorizes no one; write the
+  users you mean); clearing `env` on a `virtax_machine` is a
   replacement whose new request carries no variables, but omitting
   `secret_files` keeps the mounts. To clear, set the empty value explicitly
   where the API accepts one (`users = []`, `machine_id = ""` on a host or

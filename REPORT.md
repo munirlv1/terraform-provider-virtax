@@ -29,18 +29,37 @@ unknown values, imports, and drift.
 
 Every behaviour fix landed with a unit test where the framework allows one,
 and behaviour fixes carried a live scenario in `scripts/acceptance.sh`, which
-applies real resources against a running cluster and ends by checking the
-cluster's inventories are empty again. The suite's coverage is not uniform —
+applies real resources against a running cluster and ends with an inventory
+check that fails for any leftover of its own. The suite's coverage is not uniform —
 its own README section lists what it does not exercise live.
+
+## The proven-change workflow
+
+`virtax_proven_change` is the provider's answer to root-on-production: an
+agent works with root on forks of the real machine, the exact script it ran
+is what an approved apply carries to production, and a human approves the
+proof before the promote. Reviews since the first release hardened that
+cycle — the marker and rollback point are checked for drift on every read,
+a failed cleanup keeps the marker (and with it the rollback) instead of
+orphaning them, the production write refuses symlinks, and check output is
+redacted like agent output. The workflow and its limits are documented in
+[`docs/resources/proven_change.md`](docs/resources/proven_change.md) and in
+the [`examples/proven-change/`](examples/proven-change/) stack, which runs a
+deterministic test agent — no LLM, key, or network.
 
 ## Verification
 
 - `go build ./...`, `go vet ./...`, `gofmt -l`, `go test ./...` — clean.
 - `terraform fmt -check` and `terraform validate` over the examples — clean.
 - `scripts/acceptance.sh` — all scenarios pass against a live virtax
-  cluster (latest full run: virtax 0.1.26, rules 14, 2026-12-29, 26 scenarios
-  plus the proven-change cycle; author-reported, no logs retained); the suite
-  leaves no `acc-*` resource behind.
+  cluster (latest full run: virtax 0.1.26, rules 14, 2026-12-29, 26 named
+  scenarios plus the proven-change cycle — 27 `scenario` blocks in total,
+  run green against the same cluster on 2026-12-30; author-reported, no
+  logs retained); the final inventory check compares every collection
+  against the baseline taken before the run, so a leftover of any name
+  fails it, not only `acc-`-prefixed ones — it does not require every
+  inventory to be empty, only that the suite leaves nothing of its own
+  behind.
 
 The full per-release history is in `CHANGELOG.md`; per-resource behaviour is
 in `docs/`.

@@ -1,3 +1,13 @@
+terraform {
+  required_version = ">= 1.5.0"
+  required_providers {
+    virtax = {
+      source  = "munirlv1/virtax"
+      version = ">= 0.4.0"
+    }
+  }
+}
+
 resource "virtax_network" "demo" {
   name  = "demo"
   range = "10.70.0.0/24"
@@ -15,6 +25,11 @@ resource "virtax_machine" "web" {
   cpus       = 1
   labels     = { app = "demo" }
 
+  # NOT an allowlist on its own: rules are tried in order and traffic no rule
+  # matches is LET OUT. These two rules deny SMTP and pin inside traffic, but
+  # everything else still leaves. For a machine that may reach only what it
+  # needs, end the list with a deny to 0.0.0.0/0 (or set egress_all = false
+  # with the rules kept).
   egress_rules = [
     {
       action   = "deny"
