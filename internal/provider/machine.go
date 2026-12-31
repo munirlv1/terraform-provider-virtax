@@ -1049,12 +1049,16 @@ func secretFileObjectType() attr.Type {
 // makes for the early checks that need it, without the element-level
 // refusals — those belong to Create on the apply's own plan, where the
 // unknown element of the carve-out has resolved. An unknown element rides
-// through here as its zero value, which is safe: the only consumers are the
-// "is any environment configured" checks, which see the collection as
-// configured either way. Shape errors that hold at plan regardless of
-// resolution — a null element, a KNOWN reference that already reads
-// malformed — are still reported, so an impossible value fails before the
-// replace destroy.
+// through here as a configured placeholder, the same treatment an unknown
+// env literal gets (an empty value): the collection keeps an entry, so the
+// only consumers — the "is any environment configured" checks — see the
+// environment as configured either way. A whole-attribute unknown still
+// reads empty here, as before: nothing is configured. Shape errors that
+// hold at plan regardless of resolution — a null element, a KNOWN
+// reference that already reads malformed — are still reported, so an
+// impossible value fails before the replace destroy. No placeholder
+// reaches an RPC: the env value is only ever len()-checked, and Create
+// re-runs the full element-level conversion on the apply's own plan.
 func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *diag.Diagnostics) client.MachineEnvironment {
 	env := client.MachineEnvironment{}
 	if !plan.Env.IsNull() && !plan.Env.IsUnknown() {
@@ -1077,7 +1081,17 @@ func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *d
 				if !ok || ref.IsNull() {
 					diags.AddAttributeError(path.Root("env_secret").AtMapKey(name), "Invalid secret reference", "Every secret reference must be a known, non-null string.")
 				}
-				continue // unknown: the carve-out's; resolved at apply
+				// Unknown: the carve-out's; resolved at apply. It still
+				// counts as configured, like an unknown env literal does:
+				// a placeholder keeps the collection non-empty so the
+				// environment checks (a secret on an efi machine, a
+				// fork-cleared env) refuse at plan instead of the
+				// replace destroy running first.
+				if env.Env == nil {
+					env.Env = map[string]client.EnvValue{}
+				}
+				env.Env[name] = client.EnvValue{Secret: &client.SecretRef{}}
+				continue
 			}
 			r, err := parseSecretRef(ref.ValueString())
 			if err != nil {
@@ -1097,9 +1111,13 @@ func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *d
 				diags.AddAttributeError(path.Root("env_from").AtListIndex(i), "Invalid secret store", "Every secret store must be a known, non-null string.")
 				continue
 			}
-			if !store.IsUnknown() {
-				env.EnvFrom = append(env.EnvFrom, store.ValueString())
+			// Unknown: a placeholder keeps the collection configured, the
+			// same treatment the env and env_secret unknowns get above.
+			if store.IsUnknown() {
+				env.EnvFrom = append(env.EnvFrom, "")
+				continue
 			}
+			env.EnvFrom = append(env.EnvFrom, store.ValueString())
 		}
 	}
 	if !plan.SecretFiles.IsNull() && !plan.SecretFiles.IsUnknown() {
@@ -1109,7 +1127,10 @@ func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *d
 				if !ok || file.IsNull() {
 					diags.AddAttributeError(path.Root("secret_files").AtListIndex(i), "Invalid secret file", "Every secret file must be a known, non-null object.")
 				}
-				continue // unknown element: the carve-out's
+				// Unknown element: a placeholder keeps the collection
+				// configured, like the env/env_secret unknowns above.
+				env.Files = append(env.Files, client.SecretFile{})
+				continue // unknown: resolved at apply
 			}
 			for name, value := range file.Attributes() {
 				if value.IsNull() && (name == "path" || name == "secret") {
@@ -1118,7 +1139,14 @@ func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *d
 			}
 			var model secretFileModel
 			diags.Append(file.As(ctx, &model, basetypes.ObjectAsOptions{})...)
-			if diags.HasError() || model.Secret.IsUnknown() {
+			if diags.HasError() {
+				continue
+			}
+			if model.Secret.IsUnknown() {
+				// A known element whose reference is still unknown: the
+				// same placeholder, so the collection stays configured;
+				// the reference resolves at apply.
+				env.Files = append(env.Files, client.SecretFile{})
 				continue
 			}
 			r, err := parseSecretRef(model.Secret.ValueString())
