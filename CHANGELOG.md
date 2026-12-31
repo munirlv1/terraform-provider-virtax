@@ -5,6 +5,17 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.8] - 2027-01-01
+
+### Fixed
+
+- Public-port allow-list clearing, widening order, and proven-change
+  replacement approval are refused or converge at plan time.
+- Acceptance dev_overrides parsing, egress narrowing, net0 device
+  selection, and legacy secret-file mode convergence.
+- Changelog history restored to tag contents; release workflow
+  permissions and tag gate hardened.
+
 ## [0.4.7] - 2027-01-01
 
 ### Fixed
