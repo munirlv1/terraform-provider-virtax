@@ -5,6 +5,21 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.7] - 2027-01-01
+
+### Fixed
+
+- Replacement plans refuse unknown secret elements at plan time
+  instead of destroying the old machine first.
+- Restored the 0.4.5 changelog entry to its tag content and aligned
+  verification claims with what was live-tested.
+- Honest agent/fork-isolation prerequisites in examples; removed
+  re-pointing a public port at a suspect fork.
+- Fork env, proven-change capture leftovers, and public-port
+  allow-list semantics record state truthfully on failure.
+- Examples pin >= 0.4.6, < 0.5.0; acceptance refuses a
+  dev_overrides binary that is not this tree.
+
 ## [0.4.6] - 2026-12-31
 
 ### Fixed
