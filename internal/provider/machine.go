@@ -332,27 +332,22 @@ func (r *machineResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 			"phase": schema.StringAttribute{
 				Computed: true,
-				PlanModifiers: []planmodifier.String{
-					// Computed-only: between plan and apply nothing changes it,
-					// so an unknown reads as the last known value instead of a
-					// spurious diff on every unrelated plan.
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				// No UseStateForUnknown: the phase the replaced machine held
+				// is not the new machine's. Pinned here, a replacement's
+				// create ran with the old machine's phase/on/ip_address in
+				// the plan and the read-back that disagrees diffed forever
+				// (or, with running flipped in the same plan, planned
+				// "stopped" while the create started it). A fresh object
+				// plans them unknown; the read-back fills the real ones.
 				Description: "stopped, running, paused or hibernated, as last read.",
 			},
 			"on": schema.StringAttribute{
-				Computed: true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Computed:    true,
 				Description: "Worker node the machine is placed on.",
 			},
 			"ip_address": schema.StringAttribute{
-				Computed: true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
-				Description: "Address of the first net device, when assigned.",
+				Computed:    true,
+				Description: "Address of the first net device, when assigned. Refreshed on every read: an address the machine gained or lost after creation is picked up by the next plan, not pinned to the value at create time.",
 			},
 		}),
 	}

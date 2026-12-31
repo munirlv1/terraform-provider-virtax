@@ -7,6 +7,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
@@ -115,5 +116,25 @@ func TestPublicPortReplacementDoesNotPinPriorValues(t *testing.T) {
 	}
 	if plan.Net.ValueString() != "net0" || plan.TargetPort.ValueInt64() != 80 {
 		t.Errorf("replacement plan net/target_port = %q/%d, want the net0/80 defaults", plan.Net.ValueString(), plan.TargetPort.ValueInt64())
+	}
+}
+
+// The replacement gate (machinePlansReplacement over ModifyPlan) must read
+// only attributes that decide replacement. phase/on/ip_address are
+// computed-only and unknown on a replacement's own create-like plan; a
+// create-side validation reading them would read an unresolved value. The
+// in-place resize with those attributes unknown plans cleanly.
+func TestMachineReplacementPlansWithDerivedUnknowns(t *testing.T) {
+	ctx := context.Background()
+	resp, _ := modifyPlanReplacement(t, ctx,
+		func(p *machineModel) {
+			p.DiskID = types.StringValue("dsk_2") // replacement trigger
+			p.Phase = types.StringUnknown()
+			p.On = types.StringUnknown()
+			p.IPAddress = types.StringUnknown()
+		},
+		nil, nil)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("replacement with unknown derived attributes errored: %v", resp.Diagnostics)
 	}
 }
