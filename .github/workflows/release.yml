@@ -5,8 +5,7 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+permissions: {}
 
 # One release at a time: two tags in quick succession must not race each
 # other's GoReleaser run over the same GitHub release objects.
@@ -41,6 +40,44 @@ jobs:
             exit 1
           fi
 
+  tag:
+    # The tag's shape and order: a release only ever publishes a vX.Y.Z tag
+    # (no prefixes, no metadata, no pre-release markers the registry would
+    # rank oddly), strictly greater than the last one, with a changelog entry
+    # naming it — a mistyped or repeated tag would otherwise cut a release
+    # the Terraform registry cannot serve or one that overwrites history.
+    needs: main-only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a semantic version tag, strictly newer, with a changelog entry
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          if ! echo "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::tag $tag is not vX.Y.Z; cut releases with plain semantic versions." >&2
+            exit 1
+          fi
+          latest="$(git tag -l 'v*' | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | grep -vx "$tag" | sort -V | tail -n 1)"
+          if [ -n "$latest" ] && [ "$tag" != "$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -n 1)" ]; then
+            echo "::error::tag $tag does not sort above the latest tag $latest; versions must be monotonic." >&2
+            exit 1
+          fi
+          if [ -n "$latest" ] && [ "$tag" = "$latest" ]; then
+            echo "::error::tag $tag already exists; versions must be monotonic." >&2
+            exit 1
+          fi
+          if ! grep -Eq "^#+ *\[?$tag\]?" CHANGELOG.md 2>/dev/null; then
+            echo "::error::CHANGELOG.md has no entry for $tag; every release documents itself." >&2
+            exit 1
+          fi
+          echo "tag $tag is a new semantic version with a changelog entry"
+
   test:
     needs: main-only
     runs-on: ubuntu-latest
@@ -66,9 +103,11 @@ jobs:
         run: go test ./... -count=1 -race
 
   goreleaser:
-    needs: [main-only, test]
+    needs: [main-only, tag, test]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

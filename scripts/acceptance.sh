@@ -1287,6 +1287,53 @@ EOF
   done
 done
 
+echo "== unknown env and egress values refuse the RPC at apply =="
+scenario unknown-env-egress
+# An env value, an env_secret reference, an env_from store, a secret file and
+# an egress rule that is still unknown at apply each carry their own refusal:
+# the exact attribute names the value, and no machine RPC runs (there is
+# nothing real to point at here; the refusal fires before the first one).
+for fragment in 'env = { FOO = var.unset }' 'env_secret = { FOO = var.unset }' \
+  'env_from = [var.unset]' 'secret_files = [{ path = "/run/s", secret = var.unset }]'; do
+  cat > main.tf <<EOF
+terraform {
+  required_providers { virtax = { source = "munirlv1/virtax" } }
+}
+variable "unset" { type = string }
+provider "virtax" {}
+resource "virtax_machine" "m" {
+  name    = "acc-unknown-env"
+  disk_id = "dsk_x"
+  $fragment
+}
+EOF
+  if "$TF" plan -no-color >plan.txt 2>&1; then
+    echo "an unknown environment value planned without a refusal: $fragment" >&2
+    exit 1
+  fi
+  grep -qE 'Unresolved (create|update) value|must be known' plan.txt
+  grep -qE 'env|secret_files' plan.txt
+done
+cat > main.tf <<'EOF'
+terraform {
+  required_providers { virtax = { source = "munirlv1/virtax" } }
+}
+variable "unset" { type = string }
+provider "virtax" {}
+resource "virtax_machine" "m" {
+  name       = "acc-unknown-egress"
+  disk_id    = "dsk_x"
+  network_id = "net_x"
+  egress_rules = [{ action = var.unset, to = "10.0.0.0/8" }]
+}
+EOF
+if "$TF" plan -no-color >plan.txt 2>&1; then
+  echo "an unknown egress rule planned without a refusal" >&2
+  exit 1
+fi
+grep -qE 'must be known before a machine RPC|Invalid egress action' plan.txt
+grep -q 'egress' plan.txt
+
 echo "== egress values unknown at plan are applied at apply =="
 scenario egress-unknown
 cat > main.tf <<'EOF'

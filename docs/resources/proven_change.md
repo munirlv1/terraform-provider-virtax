@@ -37,7 +37,13 @@ Every helper name, label and tag travels to the cluster, but `name`,
 `labels` and `tags` are also configuration an Update applies in place — on
 every Update path, including an approve taken away (empty) and an approve
 refused as wrong: only `machine_id`, `task`, `agent_command` and `check`
-replace the resource.
+replace the resource. A replacement that carries an `approve` (a changed or
+re-set one, or an omitted one over a set state) is refused at plan: the
+replacement's create refuses any approve, and that refusal used to surface
+only at apply — after the destroy half had already removed the production
+marker, the rollback point and the proof record. Approve only after the
+replacement has applied and reported `status = "proven"`, or split the plan:
+keep the approve out of it and re-add it on the next apply.
 
 The agent's LLM API key and SSH key come from the provider's own environment
 (`VIRTAX_AGENT_LLM_KEY`, `VIRTAX_AGENT_SSH_KEY`), travel to the agent on its

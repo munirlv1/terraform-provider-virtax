@@ -17,7 +17,10 @@ machine that pulls a private image from its registry applies. In one
 configuration that order follows from `image = "ghcr.io/..."` plus the
 credential resource; when the pull happens in another configuration or
 module, make it explicit — the machine/disk resource takes
-`depends_on = [virtax_registry_credential.ghcr]`.
+`depends_on = [virtax_registry_credential.ghcr]`. The credential's own
+`secret_store` reference does not order the pull: it orders only the
+credential's creation against the store's, so a machine in the same
+configuration still needs the `depends_on` when its image is private.
 
 ## Example Usage
 

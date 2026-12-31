@@ -30,9 +30,12 @@ resource "virtax_secret_store" "app" {
 
 - `secrets` (Map of String, Sensitive) Secret name to value. Creation sends the
   initial map with `Secret/CreateStore`; updates use `Secret/SetAll`, so exactly
-  these names are kept and any other is removed. Refresh detects membership
-  changes only, not value-only rotation with unchanged names. A name starts
-  with a letter or `_`, then letters, digits, `_`, `.` and `-`.
+  these names are kept and any other is removed (SetAll makes the store hold
+  exactly this map — it is a replacement of the whole set, not a merge; a
+  name dropped from the map is removed from the store on the same apply).
+  Refresh detects membership changes only, not value-only rotation with
+  unchanged names. A name starts with a letter or `_`, then letters, digits,
+  `_`, `.` and `-`.
 
 ### Optional
 
@@ -44,8 +47,10 @@ resource "virtax_secret_store" "app" {
 
 A machine's `env_secret` and `secret_files` name a secret as `STORE/SECRET`
 in configuration, and the registry credential names one in `secret_name`.
-Renaming a secret in the store — changing its key in the `secrets` map — is
-a **two-apply** move, in this order:
+`STORE` here is the store's **ID** (a `sto_…` value, `virtax_secret_store.app.id`)
+— the attribute is named after the store, but a name ("app") does not
+resolve there. Renaming a secret in the store — changing its key in the
+`secrets` map — is a **two-apply** move, in this order:
 
 1. **Apply the new name alongside the old one.** Add the secret under its
    new name, keep the old entry: `secrets = { "API_KEY_V2" = "...", "API_KEY" = "..." }`.
