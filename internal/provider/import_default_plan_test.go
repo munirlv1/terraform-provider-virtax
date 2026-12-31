@@ -154,6 +154,42 @@ func TestPlanImportOmitKeepsClusterValues(t *testing.T) {
 	}
 }
 
+// Labels/tags null convergence: the described attributes are computed when
+// omitted, so every plan of an omitted configuration must keep what state
+// holds — held labels, labels the cluster no longer has (null), or an
+// explicitly empty map kept by adoptEmpty — and never plan a replacement
+// for them. A flip-flop here (null planned over held, or held over null)
+// would show as a perpetual diff on every untouched stack.
+func TestPlanDescribedNullConvergence(t *testing.T) {
+	t.Parallel()
+	nullLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil)
+	heldLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{"env": strVal("prod")})
+	emptyLabels := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{})
+	tests := []struct {
+		name  string
+		prior map[string]tftypes.Value
+		want  tftypes.Value
+	}{
+		{"held labels stay", map[string]tftypes.Value{"id": strVal("mch_1"), "labels": heldLabels}, heldLabels},
+		{"cluster has none stays null", map[string]tftypes.Value{"id": strVal("mch_1")}, nullLabels},
+		{"explicitly empty is kept", map[string]tftypes.Value{"id": strVal("mch_1"), "labels": emptyLabels}, emptyLabels},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			plan, replace := defaultsProtocolPlan(t, "virtax_machine", tt.prior, nil)
+			if got := planAttr(t, plan, "labels"); !got.Equal(tt.want) {
+				t.Fatalf("plan labels = %v, want the prior value %v unchanged", got, tt.want)
+			}
+			for _, p := range replace {
+				if p.String() == path.Root("labels").String() || p.String() == path.Root("tags").String() {
+					t.Fatalf("plan replaces %s for an omitted description", p)
+				}
+			}
+		})
+	}
+}
+
 // The same omission on a new resource plans the documented default.
 func TestPlanNewResourceDefaults(t *testing.T) {
 	t.Parallel()

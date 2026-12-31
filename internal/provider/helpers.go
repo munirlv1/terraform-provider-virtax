@@ -551,8 +551,8 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 					continue
 				}
 			case "mode":
-				// An omitted mode is the cluster's 0644 default; a cluster
-				// that reports that default back must not read as a change.
+				// An omitted mode sends the provider's 0400 default; a cluster
+				// that reports the sent mode back must not read as a change.
 				if pOK && sOK && (pStr.IsNull() || sStr.IsNull()) &&
 					(!pStr.IsNull() && pStr.ValueString() == secretFileDefaultMode ||
 						!sStr.IsNull() && sStr.ValueString() == secretFileDefaultMode) {

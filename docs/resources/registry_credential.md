@@ -38,7 +38,11 @@ resource "virtax_registry_credential" "ghcr" {
 - `registry` (String) Registry as its images' names begin, e.g. `ghcr.io`. Forces replacement when changed.
 - `username` (String) The user to sign in as. The cluster requires one, so an empty value is rejected at plan time, or at apply when the value was not known at plan and resolves to empty (the API treats an empty username as a missing field).
 - `secret_store` (String) ID of the store that holds the password secret.
-- `secret_name` (String) Name of the password secret in that store.
+- `secret_name` (String) Name of the password secret in that store. Changing
+  it (or `secret_store`) updates in place; the password is resolved from the
+  store at sign-in time, so the rename window in the
+  [secret store docs](secret_store.md#renaming-a-secret-two-applies) applies:
+  keep the old name resolvable until this resource points at the new one.
 
 ### Optional
 

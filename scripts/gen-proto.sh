@@ -3,6 +3,11 @@
 # in proto/ (Apache-2.0 edge of boxd-sh/virtax, see proto/NOTICE).
 # The upstream protos carry no go_package option, so every file gets an
 # explicit M mapping to the package layout internal/client expects.
+#
+# Clean-room: generation lands in a temp directory and only replaces
+# internal/gen once every proto under proto/ is covered by the MAPS list
+# and every expected package came out. A failed run leaves the committed
+# generated tree untouched.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -52,6 +57,16 @@ for pair in $MAPS; do
   FILES="$FILES proto/$file"
 done
 
+# Every vendored proto must be mapped: a file missing from MAPS would be
+# silently left ungenerated, and the drift check in CI would never see it.
+for proto in $(find proto -name '*.proto' | sort); do
+  rel=${proto#proto/}
+  case "$MAPS" in
+    *"$rel="*) ;;
+    *) echo "proto/$rel is not in MAPS: add it (or remove the file) and regenerate" >&2; exit 1 ;;
+  esac
+done
+
 # shellcheck disable=SC2086
 # Include the well-known types (google/protobuf/*.proto). A protoc from a
 # release zip keeps them in ../include beside the binary; a system package puts
@@ -64,26 +79,53 @@ if [ -z "$INCLUDE" ]; then
 fi
 [ -n "$INCLUDE" ] || { echo "google/protobuf/*.proto not found; set PROTOC_INCLUDE"; exit 1; }
 
+# Clean-room generation: build into a temp tree first and only swap it in
+# when every mapped file came out. A protoc failure or an incomplete
+# toolchain then leaves the committed generated code untouched, instead of
+# half-replacing it.
+WORK=$(mktemp -d)
+mkdir -p "$WORK/gen"
+trap 'rm -rf "$WORK"' EXIT
+
 protoc -I proto -I "$INCLUDE" \
-  --go_out=internal/gen --go_opt="$GO_OPTS" \
-  --go-grpc_out=internal/gen --go-grpc_opt="$GRPC_OPTS" \
+  --go_out="$WORK/gen" --go_opt="$GO_OPTS" \
+  --go-grpc_out="$WORK/gen" --go-grpc_opt="$GRPC_OPTS" \
   $FILES
 
-# paths=source_relative writes internal/gen/virtax/...; flatten to the
-# package layout above.
-mkdir -p internal/gen/machinepb internal/gen/clusterpb \
-  internal/gen/control/machinepb internal/gen/control/networkpb \
-  internal/gen/control/diskpb internal/gen/control/hostpb \
-  internal/gen/control/pointpb internal/gen/control/portpb internal/gen/control/clusterpb \
-  internal/gen/control/accesspb internal/gen/control/secretpb internal/gen/control/registrypb \
-  internal/gen/control/gatewaypb internal/gen/control/insidepb internal/gen/control/rangepb
-mv internal/gen/virtax/machine/*.go internal/gen/machinepb/
-mv internal/gen/virtax/cluster/*.go internal/gen/clusterpb/
+# paths=source_relative writes virtax/...; flatten to the package layout
+# above.
+mkdir -p "$WORK/flat/machinepb" "$WORK/flat/clusterpb" \
+  "$WORK/flat/control/machinepb" "$WORK/flat/control/networkpb" \
+  "$WORK/flat/control/diskpb" "$WORK/flat/control/hostpb" \
+  "$WORK/flat/control/pointpb" "$WORK/flat/control/portpb" "$WORK/flat/control/clusterpb" \
+  "$WORK/flat/control/accesspb" "$WORK/flat/control/secretpb" "$WORK/flat/control/registrypb" \
+  "$WORK/flat/control/gatewaypb" "$WORK/flat/control/insidepb" "$WORK/flat/control/rangepb"
+mv "$WORK/gen/virtax/machine/"*.go "$WORK/flat/machinepb/"
+mv "$WORK/gen/virtax/cluster/"*.go "$WORK/flat/clusterpb/"
 for svc in machine network disk host point port cluster access secret registry gateway inside range; do
-  mv "internal/gen/virtax/control/$svc.pb.go" "internal/gen/control/${svc}pb/"
-  if [ -f "internal/gen/virtax/control/${svc}_grpc.pb.go" ]; then
-    mv "internal/gen/virtax/control/${svc}_grpc.pb.go" "internal/gen/control/${svc}pb/"
+  mv "$WORK/gen/virtax/control/$svc.pb.go" "$WORK/flat/control/${svc}pb/"
+  if [ -f "$WORK/gen/virtax/control/${svc}_grpc.pb.go" ]; then
+    mv "$WORK/gen/virtax/control/${svc}_grpc.pb.go" "$WORK/flat/control/${svc}pb/"
   fi
 done
-rm -rf internal/gen/virtax
+
+# Every mapped package must hold generated code: a mapping to a mistyped
+# package name fails here, before anything is replaced.
+for pair in $MAPS; do
+  pkg=${pair#*=}
+  dir=internal/gen${pkg#"$MOD"}
+  case "$dir" in
+    */control/*) dir="$WORK/flat/control/${dir##*/control/}" ;;
+    *) dir="$WORK/flat/${dir##internal/gen/}" ;;
+  esac
+  ls "$dir"/*.pb.go >/dev/null 2>&1 || { echo "no generated file in $pkg: check the MAPS entry" >&2; exit 1; }
+done
+
+# The swap is total: generated files the protos no longer produce cannot
+# survive a regeneration as stale leftovers.
+rm -rf internal/gen/machinepb internal/gen/clusterpb internal/gen/control
+cp -R "$WORK/flat/machinepb" "$WORK/flat/clusterpb" internal/gen/
+mkdir -p internal/gen/control
+cp -R "$WORK/flat/control/." internal/gen/control/
+rm -rf "$WORK/gen" "$WORK/flat"
 echo "generated internal/gen"

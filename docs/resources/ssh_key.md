@@ -22,6 +22,24 @@ back to public-key text when no ID is stored, and verifies the returned ID. It
 refreshes `id`, `fingerprint`, `users` and `name` from the cluster, so a key
 revoked with `vx gateway revoke` drops from state and the next plan recreates it.
 
+### The revoke-first window
+
+A replacement (`users` or `name` changed, or a new key text) destroys the old
+resource before creating the new one. Between that destroy's revoke and the
+new authorize, the key does not sign in — a deploy that lands in the window
+fails. Two mitigations:
+
+- **Authorize the replacement first, then remove the old resource.** Add the
+  new `virtax_ssh_key`, apply, and only then drop the old one from the
+  configuration: the two keys coexist for one apply (a gateway keeps keys
+  keyed by material, and different text is a different key).
+- **Same key text, new metadata** (`users`/`name` changed): the cluster
+  cannot update a key in place — the replacement is the only path. Revoke
+  first is still a window; schedule it like any access change.
+
+Destroy itself revokes from the stored ID without a lookup, so a destroy of
+a key already revoked out of band succeeds (not-found is a deleted resource).
+
 ## Example Usage
 
 ```terraform

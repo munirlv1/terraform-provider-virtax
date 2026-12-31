@@ -718,6 +718,14 @@ same name, the data source returns an error asking for the `id` instead.
 - [`LICENSE`](LICENSE) — Apache-2.0, with proto attribution to
   `boxd-sh/virtax` / Azin Tech in `proto/NOTICE`.
 - `demo.mp4` — a 54-second terminal-style demo video, in the repository root.
+  It is a historical recording, not re-verified against the current provider.
+  To replace it: run `scripts/acceptance.sh` (its `demo` scenario is the
+  scripted walkthrough), capture the run with a terminal recorder
+  (`asciinema rec` + `agg demo.cast demo.mp4`, or `ffmpeg -f x11grab` over a
+  tmux pane), keep it under ~10 MiB, and attach it to the GitHub release when
+  tagging (a `gh release upload v0.x.y demo.mp4 --clobber` after GoReleaser's
+  step, or as part of the same release draft). The README embeds the release
+  asset URL, so the new file must carry the same name.
 
 Published on the Terraform Registry as
 [`munirlv1/virtax`](https://registry.terraform.io/providers/munirlv1/virtax).

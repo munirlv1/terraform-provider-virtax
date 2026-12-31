@@ -15,4 +15,14 @@ crash.*.log
 # Provider builds and packaging output
 /terraform-provider-virtax
 /dist/
+
+# Terraform plan files and local secret material
+**/*.tfplan
+**/*.tfplan.*
+*.tfstate.backup
+.env
+.env.*
+**/*.pem
+**/*.key
+*.zip
 dev.tfrc

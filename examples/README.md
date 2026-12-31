@@ -14,3 +14,8 @@ examples/pr-preview, and examples/proven-change (its agent is a deterministic
 test script: no LLM, key, or network). `examples/host` is a partial example: its
 host resource is commented out until the required DNS prerequisites and, for
 TLS mode, certificate prerequisites are supplied.
+
+The proven-change stack is the one to start with for the provider's headline
+workflow: give the agent root on forks, prove the change, approve the
+promote. `examples/demo` is the smallest; `examples/web-server` adds the
+public port and point-capture workflows around an nginx machine.
