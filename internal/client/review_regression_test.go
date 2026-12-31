@@ -41,6 +41,7 @@ type reviewFake struct {
 	mu sync.Mutex
 
 	disk          *machinepb.Disk
+	diskCreateErr error
 	diskReadyErr  error
 	point         *machinepb.Point
 	pointReadyErr error
@@ -61,10 +62,28 @@ type reviewDisks struct {
 	f *reviewFake
 }
 
-func (s *reviewDisks) Create(context.Context, *diskpb.CreateRequest) (*machinepb.Disk, error) {
+func (s *reviewDisks) Create(_ context.Context, _ *diskpb.CreateRequest) (*machinepb.Disk, error) {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
-	return s.f.disk, nil
+	return s.f.disk, s.f.diskCreateErr
+}
+
+func (s *reviewDisks) FromImage(_ context.Context, _ *diskpb.FromImageRequest) (*machinepb.Disk, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	return s.f.disk, s.f.diskCreateErr
+}
+
+func (s *reviewDisks) FromUrl(_ context.Context, _ *diskpb.FromUrlRequest) (*machinepb.Disk, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	return s.f.disk, s.f.diskCreateErr
+}
+
+func (s *reviewDisks) Copy(_ context.Context, _ *diskpb.CopyRequest) (*machinepb.Disk, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	return s.f.disk, s.f.diskCreateErr
 }
 
 func (s *reviewDisks) Ready(context.Context, *diskpb.ReadyRequest) (*machinepb.Disk, error) {
@@ -229,6 +248,34 @@ func TestCreateDiskReadyErrorReturnsCreatedDisk(t *testing.T) {
 	}
 	if d == nil || d.ID != "dsk_created" || d.Name != "created" {
 		t.Fatalf("disk = %+v, want created disk retained", d)
+	}
+}
+
+// A failing create RPC (FromImage/FromUrl/Copy/Create) is a diagnostic, not
+// a panic: the pre-47c7cc4 code lost the post-create err check and
+// dereferenced the nil disk in toDisk. Every source variant must return the
+// wrapped error and no disk.
+func TestCreateDiskSourceRPCErrorIsWrappedNotPanicked(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		src  DiskSource
+	}{
+		{name: "image", src: DiskSource{Image: "ubuntu:24.04"}},
+		{name: "url", src: DiskSource{URL: "https://example.com/disk.raw"}},
+		{name: "copy_of", src: DiskSource{CopyOf: "dsk_src"}},
+		{name: "size", src: DiskSource{SizeBytes: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &reviewFake{diskCreateErr: status.Error(codes.Internal, "storage full")}
+			c := newReviewClient(t, f, time.Second)
+			d, err := c.CreateDisk(context.Background(), tt.src, Described{})
+			if err == nil || !strings.Contains(err.Error(), "create disk") || !strings.Contains(err.Error(), "storage full") {
+				t.Fatalf("error = %v, want the wrapped create failure", err)
+			}
+			if d != nil {
+				t.Fatalf("disk = %+v, want nil on a failed create", d)
+			}
+		})
 	}
 }
 
