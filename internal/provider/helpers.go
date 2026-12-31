@@ -555,9 +555,17 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 			case "mode":
 				// An omitted mode sends the provider's 0400 default; a cluster
 				// that reports the sent mode back must not read as a change.
+				// A cluster that predates the provider's default reports the
+				// old cluster default 0644 for the file the provider sent
+				// without a mode: that pairing is the old default's shape,
+				// not a configured mode, and must not replace the machine —
+				// the next in-place update re-sends 0400. An explicitly
+				// configured 0644 never pairs with a null mode on the other
+				// side unless it IS this shape, because a configured mode is
+				// kept verbatim in state by the read-back.
 				if pOK && sOK && (pStr.IsNull() || sStr.IsNull()) &&
-					(!pStr.IsNull() && pStr.ValueString() == secretFileDefaultMode ||
-						!sStr.IsNull() && sStr.ValueString() == secretFileDefaultMode) {
+					(!pStr.IsNull() && (pStr.ValueString() == secretFileDefaultMode || pStr.ValueString() == secretFileLegacyMode) ||
+						!sStr.IsNull() && (sStr.ValueString() == secretFileDefaultMode || sStr.ValueString() == secretFileLegacyMode)) {
 					continue
 				}
 			}
@@ -573,6 +581,14 @@ func secretFilesDifferOnlyByEmptyUser(plan, state types.List) bool {
 // provider names the mode explicitly instead. A cluster that reports this
 // mode back is kept equal to an omitted mode and plans no replacement.
 const secretFileDefaultMode = "0400"
+
+// secretFileLegacyMode is the cluster default the provider's 0400 default
+// replaced: a machine whose secret files were applied by an older provider
+// version reports it for files the configuration omits a mode for. That
+// pairing is the old default's shape, kept equal to an omitted mode so an
+// upgrade does not replace the machine (the next in-place update re-sends
+// 0400).
+const secretFileLegacyMode = "0644"
 
 // emptyUserValue reports whether a secret file's user is no user at all:
 // absent, or configured empty. An unknown value is not one.

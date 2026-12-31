@@ -370,6 +370,7 @@ func TestSecretFilesOmittedModeConvergence(t *testing.T) {
 		return types.ListValueMust(secretFileObjectType(), values)
 	}
 	nullMode, sent := types.StringNull(), types.StringValue("0400")
+	sent0644 := types.StringValue("0644")
 	explicit := types.StringValue("0600")
 	tests := []struct {
 		name    string
@@ -386,6 +387,15 @@ func TestSecretFilesOmittedModeConvergence(t *testing.T) {
 		{"an explicit mode other than the default replaces", files(sent), files(explicit), files(explicit), true},
 		{"a gained explicit mode replaces", files(nullMode), files(explicit), files(explicit), true},
 		{"a real mode change replaces", files(explicit), files(nullMode), files(nullMode), true},
+		// A cluster that predates the provider's 0400 default reports the
+		// old cluster default 0644 for the file the provider sent without a
+		// mode. The provider cannot tell that 0644 from a configured one,
+		// but a 0644 that pairs with an omitted mode IS the old default's
+		// shape: an upgrade whose machine reports it must not replace the
+		// machine (which would re-authorize, re-mount and drop the secret
+		// file) — the next in-place update re-sends 0400.
+		{"legacy cluster default 0644 with an omitted mode converges", files(sent0644), files(nullMode), files(nullMode), false},
+		{"legacy 0644 after refresh converges", files(nullMode), files(nullMode), files(sent0644), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
