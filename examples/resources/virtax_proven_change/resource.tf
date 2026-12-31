@@ -20,10 +20,14 @@ resource "virtax_machine" "web" {
 # runs on a clean fork and the check must pass. Production is untouched.
 # Apply 2 with -var="approve=<proof_id from state>" promotes it.
 resource "virtax_proven_change" "tls" {
-  machine_id    = virtax_machine.web.id
-  name          = "web-tls-hardening"
-  task          = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
-  agent_command = "claude --dangerously-skip-permissions -p \"$(cat)\""
+  machine_id = virtax_machine.web.id
+  name       = "web-tls-hardening"
+  task       = "Make nginx on this machine serve TLS on 443 with the certificate at /etc/ssl/web.pem, and redirect port 80 to https. Keep the site answering on 443."
+  # The agent's key travels on stdin (task, credentials marker, keys) — never
+  # argv or the prompt. The wrapper below reads stdin once, keeps the
+  # credentials section out of the prompt the agent sees, and appends it to
+  # an artifacts file for the provider's leak check:
+  agent_command = "claude --dangerously-skip-permissions -p \"$(sed '/^--- credentials/,$d')\" && sed -n '/^--- credentials/,$p' >> /root/change-artifacts/agent-stdin.txt"
   check         = <<-EOT
     answer=$(curl -ksS -o /dev/null -w '%%{http_code}' https://127.0.0.1/) || exit 1
     redirect=$(curl -sS -o /dev/null -w '%%{http_code}' http://127.0.0.1/)

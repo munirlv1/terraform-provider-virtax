@@ -41,6 +41,35 @@ that is not `https://` travels unencrypted (API key included), which is normal
 inside the cluster network; the provider warns on every plaintext endpoint,
 in or out of the cluster network.
 
+## State before your first apply
+
+Terraform state is the provider's only record of what it made — and it holds
+everything the configuration holds, **including the API key's cousins: any
+secret value you pass as an attribute**. Three things to set up before the
+first apply, in this order:
+
+1. **Remote backend.** Store state where it survives your laptop and is
+   shared with whoever else applies:
+
+   ```terraform
+   terraform {
+     backend "s3" { /* or any backend you run */ }
+   }
+   ```
+
+2. **State locking.** Pick a backend that locks (S3 with DynamoDB, Postgres,
+   Consul, …): two concurrent applies on an unlocked state race each other's
+   RPCs and can leave half-made objects.
+3. **Keep secrets out of a stolen `.tfstate`.** Terraform itself has no
+   built-in state encryption: pick a backend that encrypts at rest (S3 with
+   SSE-KMS and a bucket policy that is not world-readable), a wrapper that
+   encrypts the state file, or OpenTofu's built-in state encryption if you
+   are on OpenTofu. Whatever holds the state (a bucket, a database) must not
+   be world-readable.
+
+The API key itself never enters state — it travels in the provider's
+environment — but secret **values you configure on resources** do.
+
 ## Create a first machine
 
 A machine boots from a disk; a disk can be made from an OCI image; a machine
@@ -79,33 +108,6 @@ curl http://$(terraform output -raw machine_ip)
 
 The same example lives in [`examples/demo`](https://github.com/munirlv1/terraform-provider-virtax/tree/main/examples/demo).
 
-## State before your first apply
-
-Terraform state is the provider's only record of what it made — and it holds
-everything the configuration holds, **including the API key's cousins: any
-secret value you pass as an attribute**. Three things to set up before the
-first apply, in this order:
-
-1. **Remote backend.** Store state where it survives your laptop and is
-   shared with whoever else applies:
-
-   ```terraform
-   terraform {
-     backend "s3" { /* or any backend you run */ }
-   }
-   ```
-
-2. **State locking.** Pick a backend that locks (S3 with DynamoDB, Postgres,
-   Consul, …): two concurrent applies on an unlocked state race each other's
-   RPCs and can leave half-made objects.
-3. **State encryption.** State is plaintext JSON unless you encrypt it. The
-   built-in [`terraform state encrypt`](https://developer.hashicorp.com/terraform/cli/state/encrypt)
-   (1.11+) or a wrapper keeps secrets out of a stolen `.tfstate`. Whatever
-   holds the state (a bucket, a database) must not be world-readable.
-
-The API key itself never enters state — it travels in the provider's
-environment — but secret **values you configure on resources** do.
-
 ## Troubleshooting
 
 - **`host not ready` on machine create.** The worker node the scheduler
@@ -121,8 +123,9 @@ environment — but secret **values you configure on resources** do.
 - **`acquire state lock`.** Another apply (or a crashed one) holds the lock.
   `terraform force-unlock <lock-id>` after confirming nothing else applies.
 - **`endpoint`/TLS errors.** A `https://` endpoint needs a certificate the
-  provider trusts: set `ca_cert` to the cluster's CA in the provider block,
-  or use the bare host form inside the cluster network (plaintext, warned).
+  provider trusts: set `ca_cert_file` to the cluster's CA in the provider
+  block (the PEM at `.virtax-state/ca.pem` beside `cluster.toml`), or use
+  the bare host form inside the cluster network (plaintext, warned).
 
 
 ## Read what apply did

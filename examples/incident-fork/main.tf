@@ -92,8 +92,11 @@ resource "virtax_disk" "analysis_boot" {
 # Isolation is yours to add: the fork shares the affected machine's network
 # by default, and a captured compromise restarts with the fork. For a
 # hostile capture, put the fork on its own network (its own virtax_network)
-# and set egress_all = false with only the allow rules the analysis needs,
-# so it cannot call out or reach the production network.
+# and declare egress_rules: allow rules for what the analysis needs, ahead
+# of a closing deny of 0.0.0.0/0. The rules are tried in order and traffic
+# no rule matches is let out, so the closing deny is what keeps it from
+# calling out or reaching the production network. (egress_all = false is
+# deny-everything and cannot be combined with rules.)
 resource "virtax_machine" "analysis" {
   name       = "incident-fork-analysis"
   point_id   = virtax_point.evidence.id

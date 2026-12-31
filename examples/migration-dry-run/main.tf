@@ -53,8 +53,10 @@ resource "virtax_disk" "dry_run_boot" {
 # machine. The fork sits on the same network as the app machine; that is the
 # point of a dry run (real requests, real services). If the migration steps
 # must not reach production services while rehearsing, give the fork its own
-# network and egress rules (egress_all = false plus the allow list it needs)
-# instead of assuming isolation this stack does not provide.
+# network and egress_rules — allow rules for what the rehearsal needs, ahead
+# of a closing deny of 0.0.0.0/0 (egress_all = false is deny-everything and
+# cannot be combined with rules) — instead of assuming isolation this stack
+# does not provide.
 resource "virtax_machine" "dry_run" {
   name       = "migration-dry-run-fork"
   point_id   = virtax_point.before.id
