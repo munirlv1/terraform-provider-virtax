@@ -1,11 +1,12 @@
 name: CI
 
 # On pushes to main and pull requests, run formatting, build, vet, tests, lint,
-# govulncheck, the provider binary build, and fmt/init/validate
-# checks for example configurations. terraform init uses dev_overrides but may
-# still need network access through the direct fallback. Tests use an in-memory
-# fake of the control API (internal/provider/fake_cluster_test.go); example
-# validation applies no resources and needs no cluster credentials.
+# govulncheck, the provider binary build, and fmt/validate checks for example
+# configurations under dev_overrides, with no terraform init (1.5.x queries
+# the registry for an unpublished provider even under dev_overrides) and no
+# direct fallback, so the step needs no network access. Tests use an
+# in-memory fake of the control API (internal/provider/fake_cluster_test.go);
+# example validation applies no resources and needs no cluster credentials.
 on:
   push:
     branches: [main]
@@ -107,10 +108,18 @@ jobs:
         env:
           TF_CLI_CONFIG_FILE: ${{ github.workspace }}/dev.tfrc
         run: |
+          # fmt and validate under dev_overrides, with no terraform init and
+          # no direct fallback. init is unnecessary here and not harmless:
+          # even with dev_overrides and no direct block, terraform 1.5.x
+          # still queries registry.terraform.io for munirlv1/virtax to write
+          # a lock file (the provider is not published there), so one slow
+          # or refused download fails the whole step. validate binds every
+          # resource and data source to the dev_overrides binary without a
+          # lock file; fmt checks canonical formatting. The step needs no
+          # network access.
           cat > dev.tfrc <<EOF
           provider_installation {
             dev_overrides { "munirlv1/virtax" = "$PWD" }
-            direct {}
           }
           EOF
           tmp=$(mktemp -d)
@@ -128,7 +137,6 @@ jobs:
             mkdir "$tmp/$example"
             cp examples/"$example"/*.tf "$tmp/$example/"
             terraform -chdir="$tmp/$example" fmt -check -diff
-            terraform -chdir="$tmp/$example" init -backend=false -input=false -no-color
             terraform -chdir="$tmp/$example" validate -no-color
           done
           # The per-resource and per-data-source snippets: each is one file in
@@ -141,7 +149,6 @@ jobs:
             mkdir "$tmp/resource-$name"
             cp "$snippet"/*.tf "$tmp/resource-$name/"
             terraform -chdir="$tmp/resource-$name" fmt -check -diff
-            terraform -chdir="$tmp/resource-$name" init -backend=false -input=false -no-color
             terraform -chdir="$tmp/resource-$name" validate -no-color
           done
           for snippet in examples/data-sources/*; do
@@ -149,6 +156,5 @@ jobs:
             mkdir "$tmp/datasource-$name"
             cp "$snippet"/*.tf "$tmp/datasource-$name/"
             terraform -chdir="$tmp/datasource-$name" fmt -check -diff
-            terraform -chdir="$tmp/datasource-$name" init -backend=false -input=false -no-color
             terraform -chdir="$tmp/datasource-$name" validate -no-color
           done
