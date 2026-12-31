@@ -5,6 +5,19 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.6] - 2026-12-31
+
+### Fixed
+
+- The proven-change agent example wrapper now exports the LLM key as
+  `ANTHROPIC_API_KEY` to the agent command; a semantic shell test with a
+  stub agent asserts the received environment.
+- Nested unknown values in machine collections plan cleanly on a
+  replacement and resolve at apply; Create still refuses unresolved
+  values.
+- The cluster version warning compares versions numerically and names
+  the live-verified 0.1.29 build.
+
 ## [0.4.5] - 2026-12-31
 
 ### Fixed
