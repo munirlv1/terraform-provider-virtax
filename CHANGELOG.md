@@ -9,6 +9,25 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A public_port update whose configuration omits `from` now clears the
+  allow-list instead of planning forever.** `from` is optional without
+  `computed`, so an omitted configuration always plans null over the
+  state's list, and the plan-time guard this release inherited read that
+  null as "no decision" and skipped the update — a port whose state held
+  a narrowed list kept a permanent diff no apply could clear, and could
+  not be re-configured without naming the list again. The cluster reads
+  empty and omitted alike as everyone (verified, see 0.4.6), so the null
+  is the decision: the list is cleared, and a null over an already-empty
+  state stays quiet.
+- **acceptance.sh parses the official multiline `dev_overrides` block,
+  refuses a relative override directory, and says what its config check
+  cannot prove.** The single-line pattern read no directory from the
+  block form Terraform documents and refused a correct config; a
+  relative directory would resolve against the caller's cwd rather than
+  the tree the config meant; and the check proves the override NAMES
+  this tree and that a binary exists in it — it cannot tell a stale
+  build from the current one, so the header says to rebuild before a run
+  you intend to quote.
 - Replacement plans refuse unknown secret elements at plan time
   instead of destroying the old machine first.
 - Restored the 0.4.5 changelog entry to its tag content and aligned
@@ -20,22 +39,15 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Examples pin >= 0.4.6, < 0.5.0; acceptance refuses a
   dev_overrides binary that is not this tree.
 
+The 0.4.5, 0.4.6 and 0.4.7 changes have not run against a live cluster:
+the last full live acceptance run covered the 0.4.4 tree on virtax
+0.1.29 (author-reported, no logs retained); everything since is covered
+by unit tests and example validation only.
+
 ## [0.4.6] - 2026-12-31
 
 ### Fixed
 
-- **A replacement whose environment is configured only through unknown
-  elements is refused at plan when it must be.** `validateReplacementPlanEnv`
-  skipped unknown `env_secret`/`env_from`/`secret_files` elements silently, so
-  an EFI replacement whose only environment value was an unresolved secret
-  reference read as an empty environment: the EFI/fork refusals did not fire,
-  and the plan survived until Create refused the value on the apply's own
-  plan — after the replace destroy had already removed the machine. Unknown
-  elements now contribute placeholder entries (zero values), the same
-  treatment unknown env literals already got, so the environment checks see
-  the collection as configured and refuse at plan while the machine still
-  stands. An OCI replacement with unknown elements still plans cleanly; no
-  placeholder reaches an RPC.
 - The proven-change agent example wrapper now exports the LLM key as
   `ANTHROPIC_API_KEY` to the agent command; a semantic shell test with a
   stub agent asserts the received environment.
@@ -44,43 +56,47 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   values.
 - The cluster version warning compares versions numerically and names
   the live-verified 0.1.29 build.
-- **A fork create that fails before its environment RPC confirms records
-  no environment.** `environmentConfirmed` counted the clearing decision
-  as confirmed before `SetMachineEnvironment` succeeded; a failed create
-  wrote the point's inherited environment into state as if the fork's
-  `env = {}` had been applied, hiding the clear that never happened. The
-  fork's environment stays unrecorded until the RPC confirms it.
-- **A proven Update whose capture fails after making the point writes
-  its leftovers and rollback to state before returning.** The
-  fresh-capture error path returned without writing `Leftover*`, so the
-  next plan re-ran the capture from scratch; the failure path now writes
-  the record's leftover points and rollback decision first.
-- **`from = []` says one thing on every wire path.** AllocatePort omitted
-  the From wrapper for an empty list while AllowPort always sent it, and
-  AllowPort's comment claimed an empty wrapper means nobody may reach the
-  port — verified false against the cluster (Allow replaces the list
-  outright; an omitted and an explicit empty wrapper both read as
-  everyone; the console's own editor says "Leave empty to let everyone
-  in"). Both paths now always send the wrapper, the schema and docs say
-  empty or omitted means everyone, and Update's AllowPort no longer fires
-  for a null plan `from` (an omitted attribute, whose empty list would
-  have silently opened the port).
-- Every example, the docs index, and the README pin the provider to
-  `>= 0.4.6, < 0.5.0`, and acceptance.sh refuses to run when
-  TF_CLI_CONFIG_FILE's dev_overrides does not point at this tree's built
-  binary, so a run can no longer go green against a different build.
 
 ## [0.4.5] - 2026-12-31
 
 ### Fixed
 
-- The proven-change agent example wrapper no longer writes the credential
-  stdin to a file in the agent working directory; keys are extracted in
-  shell memory and mapped for the agent command.
-- Nested unknown values in machine env/secret collections are handled
-  consistently in replacement plans.
-- README, REPORT, and cluster verification claims match the current CI
-  and the live-verified virtax 0.1.29 / rules 16 cluster.
+- **The example agent wrapper keeps its keys in one command's prefix and
+  maps the LLM key to `ANTHROPIC_API_KEY`.** The two key extractions were
+  separate `;`-statements, so both variables stayed set in the wrapper
+  shell after the agent ran; they are now the two prefix assignments of
+  the one `claude` command, and the LLM key travels under the variable
+  claude itself reads. The SSH key is taken from its marker line through
+  the end of stdin, so a multi-line private key survives whole. The
+  wrapper now carries a semantic test: its shell runs against a claude
+  stub and the test asserts the environment the stub receives and a
+  prompt free of credential material. The example tasks name
+  `/root/change-artifacts/change.sh` explicitly.
+- **A replacement plans cleanly with an unknown element inside a known
+  environment collection** (env, env_secret, env_from, secret_files) or
+  inside known command/args lists. The 0.4.4-era check refused such
+  elements at replacement-plan time; the refusal inverted the carve-out
+  it sat in — the element is part of a whole-attribute unknown that
+  resolves on the apply's own plan — and blocked replacements Terraform
+  makes. The replacement path converts the collections without
+  element-level refusals; a null element and a KNOWN malformed secret
+  reference still fail the plan, and Create keeps the full element-level
+  refusal on the apply's own plan, after the destroy.
+- **The old-cluster warning compares build versions numerically.** A
+  byte-wise string comparison passed 0.1.9 as newer than 0.1.26 and
+  configured a 0.1.9 cluster silently; the comparison is now per numeric
+  component, and an unparseable build reads as older and warns. The
+  warning names 0.1.29 as the verified build and says the 0.1.26
+  threshold is not a verified build.
+- **Verification claims state what they are.** Every live-run claim in
+  the README and this changelog is qualified as author-reported (one
+  person ran the suite and wrote the result down; no logs retained), the
+  README's Limitations CI list matches `.github/workflows/ci.yml` (it
+  also runs a protoc drift check, shellcheck, and snippet checks), and
+  both README and REPORT say the live suite has NOT been re-run after
+  the 0.4.5 code changes — the last full live run covered the 0.4.4 tree
+  on virtax 0.1.29; the 0.4.5 changes are covered by unit tests only.
+
 ## [0.4.4] - 2026-12-31
 
 ### Fixed

@@ -6,7 +6,7 @@
 > verified against virtax **0.1.29** (clusters older than 0.1.26 warn at
 > configure time; 0.1.26–0.1.28 configure silently but are not what the
 > live runs verified — the live claims are author-reported, and the suite
-> has not been re-run after the 0.4.5 and 0.4.6 code changes). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> has not been re-run after the 0.4.5, 0.4.6 and 0.4.7 code changes). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
 
@@ -108,7 +108,10 @@ device**, so an agent that needs a hosted LLM API cannot reach one from
 inside a fork — it must run entirely in the image, or stay the test agent.
 The SSH key is optional: set `VIRTAX_AGENT_SSH_KEY` only for a task that
 needs one; an unset key is simply omitted from the agent's stdin, and the
-agent already has root on the fork through the exec stream. The full
+agent already has root on the fork through the exec stream. **Do not hand
+the agent an SSH key the task does not need** — every credential on the
+agent's stdin is material the agent could carry into the change script it
+writes, and a file-level task inside the fork needs no SSH key at all. The full
 reference is
 [`docs/resources/proven_change.md`](docs/resources/proven_change.md).
 
@@ -390,11 +393,12 @@ The hackathon included verification work, with the following scope and limits:
   output and wrote the result down — no logs, recordings or other
   artifacts are retained, and nothing here was verified by a second
   party or a machine.** The live suite has NOT been re-run after the
-  0.4.5 and 0.4.6 code changes (the agent-wrapper rework, the
-  replacement-plan carve-out reversal, the version-comparison fix, and
-  the replacement-plan unknown-element placeholders): the last full run
-  covered the 0.4.4 tree on virtax 0.1.29, and the changes since are
-  covered by unit tests only. Virtax 0.1.22+
+  0.4.5, 0.4.6 and 0.4.7 code changes (the agent-wrapper rework, the
+  replacement-plan carve-out reversal, the version-comparison fix, the
+  replacement-plan unknown-element placeholders, the from=[]
+  public-port semantics work, and the acceptance-script guard): the
+  last full run covered the 0.4.4 tree on virtax 0.1.29, and the
+  changes since are covered by unit tests only. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 

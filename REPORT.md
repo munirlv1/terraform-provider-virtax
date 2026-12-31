@@ -56,8 +56,8 @@ deterministic test agent — no LLM, key, or network.
   `scenario` blocks in total, run green against the same cluster the same
   day, after the replacement-plan fix shipped in 0.4.4; author-reported —
   one person ran the suite and wrote the result down, no logs retained —
-  and the suite has NOT been re-run after the 0.4.5 and 0.4.6 code
-  changes, which
+  and the suite has NOT been re-run after the 0.4.5, 0.4.6 and 0.4.7
+  code changes, which
   are covered by unit tests only); the final inventory check compares every collection
   against the baseline taken before the run, so a leftover of any name
   fails it, not only `acc-`-prefixed ones — it does not require every
