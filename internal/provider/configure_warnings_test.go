@@ -70,6 +70,9 @@ func TestConfigurePlaintextWarnings(t *testing.T) {
 	if !strings.Contains(diags.Errors()[0].Summary(), "not encrypted") {
 		t.Fatalf("error = %s, want the require_tls refusal", diags.Errors()[0].Summary())
 	}
+	if hasWarning(diags, "Cluster identity") || hasWarning(diags, "Cluster version unavailable") {
+		t.Fatalf("diagnostics = %s, the require_tls refusal must land before any Version RPC", diags)
+	}
 
 	// require_tls = false on the same endpoint is fine again.
 	diags, client = configureProvider(t, map[string]any{"require_tls": cfgBool(false)})

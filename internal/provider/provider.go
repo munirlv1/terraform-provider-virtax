@@ -165,6 +165,29 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		resp.Diagnostics.AddError("Cannot configure virtax client", err.Error())
 		return
 	}
+	// The encryption refusal lands before any RPC — including the version
+	// read below. Asking a plaintext cluster to identify itself first would
+	// send the API key unencrypted while the configuration said not to.
+	if c.Plaintext() {
+		if !cfg.RequireTLS.IsNull() && cfg.RequireTLS.ValueBool() {
+			resp.Diagnostics.AddError(
+				"virtax endpoint is not encrypted",
+				fmt.Sprintf("require_tls is true and endpoint %q is not https://, so the API key and every "+
+					"call would travel unencrypted. Use https://host (through an ingress node) or set "+
+					"require_tls = false to accept a plaintext endpoint inside the cluster network.", endpoint))
+			return
+		}
+		resp.Diagnostics.AddWarning("virtax endpoint is not encrypted",
+			fmt.Sprintf("Endpoint %q is not https://, so the API key and every call travel unencrypted. "+
+				"That is the norm inside the cluster network; outside it, use https://host through an ingress node.", endpoint))
+	}
+	if !cfg.CACertFile.IsNull() && cfg.CACertFile.ValueString() != "" && c.Plaintext() {
+		// ca_cert_file only feeds the TLS verification of an https endpoint;
+		// on plaintext it would silently do nothing.
+		resp.Diagnostics.AddWarning("ca_cert_file is ignored on a plaintext endpoint",
+			fmt.Sprintf("ca_cert_file verifies the certificate of an https:// endpoint, but endpoint %q is "+
+				"plaintext, so the bundle is never used. Drop ca_cert_file or switch to an https endpoint.", endpoint))
+	}
 	// Ask the cluster who it is before the first resource call: a wrong
 	// endpoint fails here with a version read instead of failing per-resource
 	// or, worse, applying against the wrong cluster. An unreachable version
@@ -192,26 +215,6 @@ func (p *virtaxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		resp.Diagnostics.AddWarning("Cluster identity",
 			fmt.Sprintf("talking to virtax %s (rules %d) at %q — confirm this is the intended cluster.",
 				ver.Build, ver.Rules, endpoint))
-	}
-	if c.Plaintext() {
-		if !cfg.RequireTLS.IsNull() && cfg.RequireTLS.ValueBool() {
-			resp.Diagnostics.AddError(
-				"virtax endpoint is not encrypted",
-				fmt.Sprintf("require_tls is true and endpoint %q is not https://, so the API key and every "+
-					"call would travel unencrypted. Use https://host (through an ingress node) or set "+
-					"require_tls = false to accept a plaintext endpoint inside the cluster network.", endpoint))
-			return
-		}
-		resp.Diagnostics.AddWarning("virtax endpoint is not encrypted",
-			fmt.Sprintf("Endpoint %q is not https://, so the API key and every call travel unencrypted. "+
-				"That is the norm inside the cluster network; outside it, use https://host through an ingress node.", endpoint))
-	}
-	if !cfg.CACertFile.IsNull() && cfg.CACertFile.ValueString() != "" && c.Plaintext() {
-		// ca_cert_file only feeds the TLS verification of an https endpoint;
-		// on plaintext it would silently do nothing.
-		resp.Diagnostics.AddWarning("ca_cert_file is ignored on a plaintext endpoint",
-			fmt.Sprintf("ca_cert_file verifies the certificate of an https:// endpoint, but endpoint %q is "+
-				"plaintext, so the bundle is never used. Drop ca_cert_file or switch to an https endpoint.", endpoint))
 	}
 	resp.ResourceData = c
 	resp.DataSourceData = c
