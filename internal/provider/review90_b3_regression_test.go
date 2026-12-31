@@ -549,3 +549,33 @@ func TestMachinePlansReplacementTriggers(t *testing.T) {
 		p.EnvFrom = types.ListValueMust(types.StringType, []attr.Value{})
 	})
 }
+
+// A delete whose state names no ID must refuse before any RPC: a removal
+// keyed by the empty id is answered not-found, which gone() turns into a
+// successful delete that drops the state and silently orphans the real
+// object (a point, disk, host, port, secret store or registry credential —
+// every trackedDelete caller).
+func TestTrackedDeleteBlankIDRefusesWithoutRPC(t *testing.T) {
+	stub := &orphanTrackingClient{}
+	diags := &diag.Diagnostics{}
+	trackedDelete(context.Background(), "  ", stub.RemovePoint, "Delete point failed", diags)
+	if !diags.HasError() {
+		t.Fatal("blank-ID delete reported no error, want a refusal naming the orphan")
+	}
+	if !strings.Contains(diags.Errors()[0].Detail(), "may still exist") {
+		t.Fatalf("detail = %q, want the may-still-exist guidance", diags.Errors()[0].Detail())
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("RPCs = %v, want none", stub.calls)
+	}
+}
+
+type orphanTrackingClient struct {
+	client.Client
+	calls []string
+}
+
+func (c *orphanTrackingClient) RemovePoint(_ context.Context, id string) error {
+	c.calls = append(c.calls, "remove:"+id)
+	return nil
+}

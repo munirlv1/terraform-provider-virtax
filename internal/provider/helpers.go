@@ -826,6 +826,17 @@ func read[T any](ctx context.Context, id string, get func(context.Context, strin
 // failure, except when the object was already gone.
 func trackedDelete(ctx context.Context, id string, remove func(context.Context, string) error,
 	deleteFailed string, diags *diag.Diagnostics) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		// A removal keyed by the empty id is answered not-found, which gone()
+		// would turn into a successful delete that drops the state and
+		// silently orphans the real object. Refuse instead: the error says
+		// the object may still exist and how to remove it by hand.
+		diags.AddError(deleteFailed,
+			"state names no id to remove; the object may still exist on the cluster. "+
+				"Remove it by hand (vx … remove) or import it and delete it again.")
+		return
+	}
 	if err := remove(ctx, id); err != nil && !gone(err) {
 		diags.AddError(deleteFailed, err.Error())
 	}
