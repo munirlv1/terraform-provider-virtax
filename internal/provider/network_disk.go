@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -135,7 +136,19 @@ func (r *networkResource) Delete(ctx context.Context, req resource.DeleteRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.RemoveNetwork(ctx, state.ID.ValueString()); err != nil && !gone(err) {
+	id := strings.TrimSpace(state.ID.ValueString())
+	if id == "" {
+		// The same guard every trackedDelete caller holds: a removal keyed
+		// by the empty id is answered not-found, which gone() would turn
+		// into a successful delete that drops the state and silently
+		// orphans the network (and every machine still attached to it).
+		// Refuse instead, before any RPC.
+		resp.Diagnostics.AddError("Delete network failed",
+			"state names no id to remove; the network may still exist on the cluster. "+
+				"Remove it by hand (vx network remove) or import it and delete it again.")
+		return
+	}
+	if err := r.client.RemoveNetwork(ctx, id); err != nil && !gone(err) {
 		resp.Diagnostics.AddError("Delete network failed", err.Error())
 	}
 }

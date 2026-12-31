@@ -17,6 +17,40 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after a run — wrote, so a retry could finish without a run it never
   observed. Old proofs are cleared before the marker is staged (as before),
   and only a run the apply itself made completes the promotion.
+- **The machine's `network_id` replacement gate reads `!state.IsNull()`,
+  not `state.IsNull()`.** The gate meant to except "no network in state and
+  an explicitly empty configuration" (the import-shaped pair that updates
+  in place) but its De Morgan negation was applied to neither conjunct, so
+  it refused the exact pair it meant to except and let through its
+  complement: clearing a network to `""` on a machine that holds one
+  escaped the replacement its plan modifier plans. Both forms carry
+  regression tests.
+- **`ssh_key` Update authorizes with the pinned plan's users, not the
+  configuration's.** Removing `users` from the configuration of a key the
+  state pins to named users left the plan carrying the state's list while
+  the config-side read sent an empty list — the cluster's any-user grant.
+  Update now sends the plan's list whenever it is known; a create and an
+  unpinned plan still read the configuration.
+- **A delete with no id in state refuses before any RPC on network and
+  machine too**, the same guard the other tracked deletes (point, disk,
+  host, public port, secret store, registry credential) already hold: the
+  empty-id removal was answered not-found and read as a successful delete
+  that silently orphaned the object.
+- **A replacement plans cleanly with unresolved egress attributes.** The
+  replacement's create-like re-plan re-derives `egress_all` and
+  `egress_rules` (or leaves a configured expression unknown until Terraform
+  resolves it at apply); the create-side value check ran against that plan
+  and refused the unknowns, failing a replacement Terraform would make. The
+  check reads the configuration for them on this path; Create itself keeps
+  the plan-side refusal.
+- **The acceptance baseline reads secret stores with vx's two-word list**
+  (`vx secret store list`): the loop asked for a collection literally named
+  "secret store" and refused to run.
+- CI's example checks name each configuration before checking it, and need
+  no network: terraform init under a `direct {}` fallback queried
+  registry.terraform.io for the unpublished provider on 1.5.x even under
+  dev_overrides, so one refused download failed the whole step; init is
+  unnecessary under dev_overrides and is gone, with the fallback.
 
 ## [0.4.2] - 2026-12-31
 
@@ -39,54 +73,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **The proven-change run proof dies with its promotion.** The runner's
-  `.ran` proof is removed with the promotion's production files (destroy,
-  cleanup) and cleared before a new marker is staged, so a stale `.ran` from
-  an earlier promotion can never finish a failed or different run: a retry
-  after a torn marker re-runs the script exactly once.
 - **`require_tls` refuses before any RPC, the cluster's Version call
   included.** Configuring against a plaintext endpoint with
   `require_tls = true` used to send the API key unencrypted on the very
   version read that grounds Configure; the refusal now lands right after
   the dial and ends Configure there.
-- **A fork with `env = {}` is created stopped**, cleared, then started. The
-  create request used to ask for a running fork, so the machine booted on
-  the point's captured variables before the stop/environment/start cycle
-  emptied them — a window an event watcher or snapshot between create and
-  stop would catch, holding exactly the variables the configuration asked
-  to clear.
-- **A replacement plans phase/on/ip_address unknown.** The three
-  computed-only attributes carried UseStateForUnknown, so a replacement's
-  create ran with the replaced machine's phase, worker and address pinned
-  into the plan; the read-back that answers the new machine's values then
-  disagreed with the plan it was applied against. A replacement's
-  create-like re-plan never pins the old object's values (public_port
-  covered by the same regression test).
-- **Egress narrowing follows first-match traffic, not allow-rule removals.**
-  A new deny between two allows is a narrowing (it was read as none);
-  removing an allow for a block no rule names is not (it was read as one);
-  a deny shadowing a later allow is visible. A policy change that takes
-  access away still lands before the machine is started, resumed or woken.
-- **Create-time unknown guards read the configuration, not the plan**:
-  `public_port` and `virtax_ssh_key` create refused or backfilled based on
-  planned values, so an attribute the cluster chooses (an omitted
-  address/port, the authorized key's gateway, users) could read as a
-  configured empty and send a wrong or refused RPC. Omitted means
-  cluster-chosen; configured unknown is still refused before the RPC.
-- **A failing disk-create RPC is wrapped, not panicked**, on every source
-  (image, url, copy_of, size).
-- **The atomic machine-file write refuses a symlink at the temp name** —
-  a planted `marker.tmp` took the staged content wherever it pointed;
-  the temp name is now symlink-checked before anything is staged (the
-  real path already was, behind the rename).
-- **A delete with no id in state refuses before any RPC** across every
-  tracked delete (point, disk, host, public port, secret store, registry
-  credential): the empty-id removal was answered not-found and read as a
-  successful delete that silently orphaned the real object.
-- **A legacy `0644` mode beside an omitted one plans no replacement**
-  (the state-convergence half of the secret_files change above).
-- CI runs shellcheck on `scripts/*.sh`, and the scripts are clean: the
-  final sweep's colon-pair arithmetic and jq input bugs are fixed.
 - Five external review rounds plus a final sweep: proven_change stamp
   content verification, marker/symlink/drift handling, fork isolation and
   honest limits, ssh_key orphan revoke, transient-tolerant waits,

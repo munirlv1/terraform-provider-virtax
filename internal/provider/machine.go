@@ -747,8 +747,16 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 		var state machineModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 		if !resp.Diagnostics.HasError() && machinePlansReplacement(cfg, plan, state) {
+			// The replacement's create-like re-plan leaves the derived
+			// attributes unknown (phase/on/ip_address always; egress_all and
+			// egress_rules when the configuration's own expressions have not
+			// resolved yet). The create-side value check runs against this
+			// plan, so it reads the configuration for what the re-plan leaves
+			// unresolved — refusing the plan's unknown there would fail a
+			// replacement Terraform would make at apply, with the replaced
+			// machine still standing. Create itself keeps the plan-side check.
 			env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
-			validateResolvedCreateRequest(plan, cfg, &resp.Diagnostics)
+			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, "egress_all", "egress_rules")
 			validateNonOCICreate(plan, env, &resp.Diagnostics)
 			validateMachineCeilings(plan, &resp.Diagnostics)
 			if !resp.Diagnostics.HasError() && !emptyString(plan.PointID) {
@@ -1125,9 +1133,17 @@ func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnosti
 // Terraform plans both unknown on every later update, and the update RPC then
 // does not name them — the cluster keeps its own and the read-back fills
 // state. An explicitly configured unknown is still refused, on both paths: it
-// may resolve to something the request would misrepresent.
-func validateResolvedMachineValues(plan, cfg machineModel, create bool, diags *diag.Diagnostics) {
+// may resolve to something the request would misrepresent. allowUnknown
+// names attributes whose plan-side unknown must not fail THIS call: the
+// replacement's create-like re-plan re-derives them (or leaves a configured
+// expression unresolved, which Terraform resolves before the apply's RPC),
+// and the caller checks the rest of the plan itself.
+func validateResolvedMachineValues(plan, cfg machineModel, create bool, diags *diag.Diagnostics, allowUnknown ...string) {
 	fork := !emptyString(plan.PointID)
+	allowed := map[string]bool{}
+	for _, name := range allowUnknown {
+		allowed[name] = true
+	}
 	values := []struct {
 		name       string
 		value      attr.Value
@@ -1161,6 +1177,9 @@ func validateResolvedMachineValues(plan, cfg machineModel, create bool, diags *d
 	}
 	for _, value := range values {
 		if (!create && value.name == "disk_id") || !value.value.IsUnknown() {
+			continue
+		}
+		if allowed[value.name] {
 			continue
 		}
 		omitted := create || value.name == "labels" || value.name == "tags"
@@ -1850,7 +1869,18 @@ func (r *machineResource) Delete(ctx context.Context, req resource.DeleteRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	id := state.ID.ValueString()
+	id := strings.TrimSpace(state.ID.ValueString())
+	if id == "" {
+		// The same guard every trackedDelete caller holds: a removal keyed
+		// by the empty id is answered not-found, which gone() would turn
+		// into a successful delete that drops the state and silently
+		// orphans the machine — after the Get above answered not-found too,
+		// skipping the stop. Refuse instead, before any RPC.
+		resp.Diagnostics.AddError("Delete machine failed",
+			"state names no id to remove; the machine may still exist on the cluster. "+
+				"Remove it by hand (vx machine remove) or import it and delete it again.")
+		return
+	}
 	// Remove accepts a stopped or hibernated machine; a paused one has to be
 	// stopped first, since its memory is still held.
 	if m, err := r.client.GetMachine(ctx, id); err == nil && m.Phase != "stopped" && m.Phase != "hibernated" {
