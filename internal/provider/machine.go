@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
@@ -761,19 +762,19 @@ func (r *machineResource) ModifyPlan(ctx context.Context, req resource.ModifyPla
 			// machine still standing — every one of these values is known
 			// on the apply's own plan, where Create re-runs the same check
 			// (and refuses a value still unknown there, before any RPC).
-			// The carve-out is whole-attribute: an unknown element inside a
-			// known environment collection is refused below by
-			// machineEnvironmentFromPlan, whose element loops run here.
 			// The checks that read KNOWN values keep failing the plan
-			// early: non-OCI shapes, ceilings, fork inheritance.
-			env := machineEnvironmentFromPlan(ctx, plan, &resp.Diagnostics)
+			// early: non-OCI shapes, ceilings, fork inheritance. The
+			// environment collections and the inside lists are NOT
+			// element-checked here: an unknown element rides in a
+			// whole-attribute unknown the carve-out above already excuses
+			// (the element resolves before Create's refusal runs), and a
+			// known collection with a known element holding an
+			// unresolved reference fails exactly like the whole-attribute
+			// case it stands in for — the value resolves at apply.
+			// validateReplacementPlanEnv does the create-time conversion
+			// the early checks need without element-level refusals.
+			env := validateReplacementPlanEnv(ctx, plan, &resp.Diagnostics)
 			validateResolvedMachineValues(plan, cfg, true, &resp.Diagnostics, replacementPlanUnknowns...)
-			// The inside lists are converted element by element at create, so
-			// an unknown ELEMENT inside a known list is refused here too —
-			// the same half-resolved shape the environment collections
-			// refuse through their own loops.
-			resolvedStringList(ctx, plan.Command, path.Root("command"), &resp.Diagnostics)
-			resolvedStringList(ctx, plan.Args, path.Root("args"), &resp.Diagnostics)
 			validateNonOCICreate(plan, env, &resp.Diagnostics)
 			validateMachineCeilings(plan, &resp.Diagnostics)
 			if !resp.Diagnostics.HasError() && !emptyString(plan.PointID) {
@@ -1043,6 +1044,97 @@ func secretFileObjectType() attr.Type {
 	}}
 }
 
+// validateReplacementPlanEnv is the replacement path's read of the plan's
+// environment: the same whole-collection conversion machineEnvironmentFromPlan
+// makes for the early checks that need it, without the element-level
+// refusals — those belong to Create on the apply's own plan, where the
+// unknown element of the carve-out has resolved. An unknown element rides
+// through here as its zero value, which is safe: the only consumers are the
+// "is any environment configured" checks, which see the collection as
+// configured either way. Shape errors that hold at plan regardless of
+// resolution — a null element, a KNOWN reference that already reads
+// malformed — are still reported, so an impossible value fails before the
+// replace destroy.
+func validateReplacementPlanEnv(ctx context.Context, plan machineModel, diags *diag.Diagnostics) client.MachineEnvironment {
+	env := client.MachineEnvironment{}
+	if !plan.Env.IsNull() && !plan.Env.IsUnknown() {
+		for name, value := range plan.Env.Elements() {
+			v, ok := value.(types.String)
+			if !ok || v.IsNull() {
+				diags.AddAttributeError(path.Root("env").AtMapKey(name), "Invalid environment variable", "Every environment variable must be a known, non-null string.")
+				continue
+			}
+			if env.Env == nil {
+				env.Env = map[string]client.EnvValue{}
+			}
+			env.Env[name] = client.EnvValue{Value: v.ValueString()}
+		}
+	}
+	if !plan.EnvSecret.IsNull() && !plan.EnvSecret.IsUnknown() {
+		for name, value := range plan.EnvSecret.Elements() {
+			ref, ok := value.(types.String)
+			if !ok || ref.IsNull() || ref.IsUnknown() {
+				if !ok || ref.IsNull() {
+					diags.AddAttributeError(path.Root("env_secret").AtMapKey(name), "Invalid secret reference", "Every secret reference must be a known, non-null string.")
+				}
+				continue // unknown: the carve-out's; resolved at apply
+			}
+			r, err := parseSecretRef(ref.ValueString())
+			if err != nil {
+				diags.AddAttributeError(path.Root("env_secret").AtMapKey(name), "Invalid secret reference", err.Error())
+				continue
+			}
+			if env.Env == nil {
+				env.Env = map[string]client.EnvValue{}
+			}
+			env.Env[name] = client.EnvValue{Secret: &r}
+		}
+	}
+	if !plan.EnvFrom.IsNull() && !plan.EnvFrom.IsUnknown() {
+		for i, value := range plan.EnvFrom.Elements() {
+			store, ok := value.(types.String)
+			if !ok || store.IsNull() {
+				diags.AddAttributeError(path.Root("env_from").AtListIndex(i), "Invalid secret store", "Every secret store must be a known, non-null string.")
+				continue
+			}
+			if !store.IsUnknown() {
+				env.EnvFrom = append(env.EnvFrom, store.ValueString())
+			}
+		}
+	}
+	if !plan.SecretFiles.IsNull() && !plan.SecretFiles.IsUnknown() {
+		for i, value := range plan.SecretFiles.Elements() {
+			file, ok := value.(types.Object)
+			if !ok || file.IsNull() || file.IsUnknown() {
+				if !ok || file.IsNull() {
+					diags.AddAttributeError(path.Root("secret_files").AtListIndex(i), "Invalid secret file", "Every secret file must be a known, non-null object.")
+				}
+				continue // unknown element: the carve-out's
+			}
+			for name, value := range file.Attributes() {
+				if value.IsNull() && (name == "path" || name == "secret") {
+					diags.AddAttributeError(path.Root("secret_files").AtListIndex(i).AtName(name), "Invalid secret file", "Secret file path and secret must be non-null.")
+				}
+			}
+			var model secretFileModel
+			diags.Append(file.As(ctx, &model, basetypes.ObjectAsOptions{})...)
+			if diags.HasError() || model.Secret.IsUnknown() {
+				continue
+			}
+			r, err := parseSecretRef(model.Secret.ValueString())
+			if err != nil {
+				diags.AddAttributeError(path.Root("secret_files").AtListIndex(i), "Invalid secret reference", err.Error())
+				continue
+			}
+			env.Files = append(env.Files, client.SecretFile{
+				Path: model.Path.ValueString(), Secret: r,
+				Mode: model.Mode.ValueString(), User: model.User.ValueString(),
+			})
+		}
+	}
+	return env
+}
+
 // machineEnvironmentFromPlan builds the environment with literal and secret
 // variables, store-wide variables and secret files. Direct OCI create sends the
 // whole environment; an OCI fork applies it afterward. EFI creates and forks
@@ -1148,12 +1240,18 @@ func validateResolvedCreateRequest(plan, cfg machineModel, diags *diag.Diagnosti
 // Terraform resolves before the apply's create RPC, where Create re-runs the
 // check without any carve-out. The replacement path only fails the plan
 // early on the checks that read known values (non-OCI shapes, ceilings,
-// fork inheritance). The carve-out is per attribute, not per element: an
-// unknown ELEMENT inside a known env/env_secret/env_from/secret_files
-// collection is still refused here (the element-level loops in
-// machineEnvironmentFromPlan run on this path), because a half-known
-// collection is not the shape Terraform resolves — it resolves whole
-// attributes over resources made in the same apply.
+// fork inheritance).
+//
+// The carve-out is per whole attribute, element and all: Terraform resolves
+// the configuration's expressions when it builds the apply's plan, and the
+// re-plan of a replacement inherits that resolution — an unknown element
+// inside a known env/env_secret/env_from/secret_files collection, or inside
+// a known command/args list, is the piece of an attribute-wide unknown the
+// plan left behind (a store or disk made in the same apply), and it resolves
+// at the same moment the whole attribute would. Create keeps the refusal:
+// on the apply's own plan a still-unknown element fails there, before any
+// RPC and after the destroy — which is exactly what failing the replacement
+// plan early would have prevented.
 var replacementPlanUnknowns = []string{
 	"disk_id", "kind", "cpus", "memory_bytes", "max_cpus", "max_memory_bytes",
 	"command", "args", "env", "env_secret", "env_from", "secret_files",

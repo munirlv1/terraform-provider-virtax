@@ -99,39 +99,40 @@ func TestMachineCreateStillRefusesUnknownDiskID(t *testing.T) {
 	}
 }
 
-// The carve-out is whole-attribute, not whole-collection: a KNOWN env map
-// holding one unknown VALUE (an expression over a resource made in the same
-// apply, half-resolved by the replacement's re-plan) is refused at plan. The
-// value would convert to the empty string in the environment RPC, and no
-// Terraform shape resolves a single map element between plan and apply —
-// whole attributes are what get refined. The same holds for the other
-// environment collections: an unknown env_secret reference, an unknown
-// env_from store, and an unknown secret_files element are each refused
-// while their collections stay known.
-func TestMachineReplacementRefusesUnknownElementsInKnownCollections(t *testing.T) {
+// The carve-out is whole-attribute, element and all: a KNOWN env map holding
+// one unknown VALUE (an expression over a resource made in the same apply,
+// half-resolved by the replacement's re-plan) plans cleanly — Terraform
+// resolves the configuration's expressions when it builds the apply's plan,
+// and the re-plan of a replacement inherits that resolution, so the element
+// is known there exactly when the whole attribute would be. The same holds
+// for the other environment collections and for command/args: an unknown
+// env_secret reference, env_from store, secret_files element or command
+// element in a known collection plans the replacement. Create keeps its
+// element-level refusal: on the apply's own plan a still-unknown element
+// fails there, before any RPC.
+func TestMachineReplacementPlansWithUnknownElementsInKnownCollections(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name   string
 		mutate func(*machineModel)
-		want   string // attribute path the error must name
 	}{
 		{"env element", func(p *machineModel) {
 			p.Env = types.MapValueMust(types.StringType, map[string]attr.Value{
 				"KNOWN":     types.StringValue("yes"),
 				"FROM_DISK": types.StringUnknown(), // e.g. computed over a new disk's data
 			})
-		}, "env"},
+		}},
 		{"env_secret element", func(p *machineModel) {
 			p.EnvSecret = types.MapValueMust(types.StringType, map[string]attr.Value{
 				"TOK": types.StringUnknown(), // e.g. "${new_store.id}/TOKEN"
 			})
-		}, "env_secret"},
+		}},
 		{"env_from element", func(p *machineModel) {
 			p.EnvFrom = types.ListValueMust(types.StringType, []attr.Value{
 				types.StringValue("sto_1"),
 				types.StringUnknown(), // e.g. the id of a store made in this apply
 			})
-		}, "env_from"},
+		}},
 		{"secret_files element", func(p *machineModel) {
 			p.SecretFiles = types.ListValueMust(secretFileObjectType(), []attr.Value{
 				types.ObjectValueMust(secretFileObjectType().(types.ObjectType).AttrTypes, map[string]attr.Value{
@@ -141,7 +142,75 @@ func TestMachineReplacementRefusesUnknownElementsInKnownCollections(t *testing.T
 					"user":   types.StringNull(),
 				}),
 			})
-		}, "secret_files"},
+		}},
+		{"command element", func(p *machineModel) {
+			p.Command = types.ListValueMust(types.StringType, []attr.Value{
+				types.StringValue("sh"),
+				types.StringUnknown(), // e.g. "-c", "echo ${new_disk.id}"
+			})
+		}},
+		{"args element", func(p *machineModel) {
+			p.Args = types.ListValueMust(types.StringType, []attr.Value{
+				types.StringValue("--out"),
+				types.StringUnknown(),
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, _ := modifyPlanReplacement(t, ctx,
+				func(p *machineModel) {
+					p.DiskID = types.StringValue("dsk_2") // replacement trigger
+					tc.mutate(p)
+				},
+				nil,
+				func(c *machineModel) {
+					c.Env = types.MapNull(types.StringType)
+					c.EnvSecret = types.MapNull(types.StringType)
+					c.EnvFrom = types.ListNull(types.StringType)
+					c.SecretFiles = types.ListNull(secretFileObjectType())
+					tc.mutate(c)
+				})
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("replacement with an unknown %s errored; the element resolves at apply: %v", tc.name, resp.Diagnostics)
+			}
+		})
+	}
+}
+
+// A reference that is KNOWN but malformed is not a resolution question: the
+// create RPC cannot represent it whatever the apply resolves, so the
+// replacement plan still refuses it (a secret reference that already reads
+// as not STORE/SECRET, and a secret_files element whose path or secret is
+// null). Create refuses the same shapes; failing the plan early spares the
+// replace destroy.
+func TestMachineReplacementRefusesKnownMalformedElements(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		mutate func(*machineModel)
+		want   string
+	}{
+		{"malformed env_secret reference", func(p *machineModel) {
+			p.EnvSecret = types.MapValueMust(types.StringType, map[string]attr.Value{
+				"TOK": types.StringValue("no-slash-store"),
+			})
+		}, "Invalid secret reference"},
+		{"null env value", func(p *machineModel) {
+			p.Env = types.MapValueMust(types.StringType, map[string]attr.Value{
+				"KNOWN": types.StringNull(),
+			})
+		}, "Invalid environment variable"},
+		{"null secret_files path", func(p *machineModel) {
+			p.SecretFiles = types.ListValueMust(secretFileObjectType(), []attr.Value{
+				types.ObjectValueMust(secretFileObjectType().(types.ObjectType).AttrTypes, map[string]attr.Value{
+					"path":   types.StringNull(),
+					"secret": types.StringValue("sto_1/K"),
+					"mode":   types.StringNull(),
+					"user":   types.StringNull(),
+				}),
+			})
+		}, "Invalid secret file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,45 +228,42 @@ func TestMachineReplacementRefusesUnknownElementsInKnownCollections(t *testing.T
 					tc.mutate(c)
 				})
 			if !resp.Diagnostics.HasError() {
-				t.Fatalf("replacement with an unknown %s element planned cleanly; want a refusal", tc.name)
+				t.Fatalf("replacement with a %s planned cleanly; want a refusal", tc.name)
 			}
 			found := false
 			for _, d := range resp.Diagnostics.Errors() {
-				if strings.Contains(d.Summary(), "Unresolved") {
+				if strings.Contains(d.Summary(), tc.want) {
 					found = true
 				}
 			}
 			if !found {
-				t.Fatalf("diagnostics = %v, want an Unresolved error naming %s", resp.Diagnostics, tc.want)
+				t.Fatalf("diagnostics = %v, want %q", resp.Diagnostics, tc.want)
 			}
 		})
 	}
 }
 
-// A nested unknown must not slip past the replacement either when it rides
-// on an attribute outside replacementPlanUnknowns' element loops: a known
-// command list holding an unknown element is refused (the same
-// half-resolved shape), and the whole-collection carve-out still applies —
-// a fully unknown command list plans cleanly, as the inside-unknown test
-// above covers.
-func TestMachineReplacementRefusesUnknownCommandElement(t *testing.T) {
+// The refusal of an unknown element lives in Create, on the apply's own
+// plan — not in the replacement plan: the framework pipeline test above
+// covers the same shape, and this unit test pins the create-side refusal
+// that stands behind it. The unknown command element fails the create RPC
+// guard before anything is sent.
+func TestMachineCreateStillRefusesUnknownCommandElement(t *testing.T) {
 	ctx := context.Background()
-	resp, _ := modifyPlanReplacement(t, ctx,
-		func(p *machineModel) {
-			p.DiskID = types.StringValue("dsk_2")
-			p.Command = types.ListValueMust(types.StringType, []attr.Value{
-				types.StringValue("sh"),
-				types.StringUnknown(), // e.g. "-c", "echo ${new_disk.id}"
-			})
-		},
-		nil,
-		func(c *machineModel) {
-			c.Command = types.ListValueMust(types.StringType, []attr.Value{
-				types.StringValue("sh"),
-				types.StringUnknown(),
-			})
-		})
+	plan := createMachinePlan(ctx, &client.Machine{Kind: "oci", Phase: "running", WantedPhase: "running", CPUs: 1, MemoryBytes: 1024, BootDiskID: "dsk_1"})
+	plan.Command = types.ListValueMust(types.StringType, []attr.Value{
+		types.StringValue("sh"),
+		types.StringUnknown(),
+	})
+	stub := &createReviewClient{reviewCallClient: reviewCallClient{t: t}}
+	_, resp, stateSet := runMachineCreate(t, stub, plan)
 	if !resp.Diagnostics.HasError() {
-		t.Fatal("replacement with an unknown command element planned cleanly; want a refusal")
+		t.Fatal("create with an unknown command element succeeded; want a refusal")
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("RPCs after unresolved command element: %v", stub.calls)
+	}
+	if stateSet {
+		t.Fatal("rejected create wrote state")
 	}
 }
