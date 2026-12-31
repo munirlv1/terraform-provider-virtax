@@ -134,6 +134,7 @@ jobs:
           # resources/ and data-sources/ are validated against the dev_overrides
           # binary too: they carry their own pinned required_version block.
           for example in demo point-fork web-server proven-change incident-fork migration-dry-run pr-preview host provider; do
+            echo "example: $example"
             mkdir "$tmp/$example"
             cp examples/"$example"/*.tf "$tmp/$example/"
             terraform -chdir="$tmp/$example" fmt -check -diff
@@ -146,6 +147,7 @@ jobs:
           # data source never share a directory.
           for snippet in examples/resources/*; do
             name=$(basename "$snippet")
+            echo "resource snippet: $name"
             mkdir "$tmp/resource-$name"
             cp "$snippet"/*.tf "$tmp/resource-$name/"
             terraform -chdir="$tmp/resource-$name" fmt -check -diff
@@ -153,6 +155,7 @@ jobs:
           done
           for snippet in examples/data-sources/*; do
             name=$(basename "$snippet")
+            echo "data-source snippet: $name"
             mkdir "$tmp/datasource-$name"
             cp "$snippet"/*.tf "$tmp/datasource-$name/"
             terraform -chdir="$tmp/datasource-$name" fmt -check -diff
