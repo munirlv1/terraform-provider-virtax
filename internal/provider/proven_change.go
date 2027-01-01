@@ -1244,7 +1244,8 @@ func (r *provenChangeResource) Read(ctx context.Context, req resource.ReadReques
 	// that no longer holds as drift. Drift never reads as a clean bill:
 	// these are diagnostics, and the state stays so destroy keeps its
 	// cleanup duties.
-	if _, err := r.client.GetMachine(ctx, state.MachineID.ValueString()); gone(err) {
+	machine, machineErr := r.client.GetMachine(ctx, state.MachineID.ValueString())
+	if machineErr != nil && gone(machineErr) {
 		// The machine is gone: the change can neither be promoted nor run
 		// again, but its rollback point and helper leftovers still hold on
 		// the cluster. Dropping the state here would orphan them silently —
@@ -1257,6 +1258,19 @@ func (r *provenChangeResource) Read(ctx context.Context, req resource.ReadReques
 				"the cluster. Destroy this resource to remove them (a failed removal is retried by the next "+
 				"destroy), or find them on the cluster by their labels proven-change=rollback and "+
 				"proven-change=fork.", state.MachineID.ValueString()))
+		return
+	}
+	// A machine whose phase cannot serve the exec stream (stopped, paused,
+	// hibernated) fails every marker and stamp read. That is the machine's
+	// power state, not drift in the promotion record: reading it as a failed
+	// promotion record would report an error on every refresh of a change
+	// whose machine is merely off. The phase is reported as a warning and
+	// the state stays — the marker is verified again once the machine runs.
+	if machineErr == nil && machine != nil && machine.Phase != "running" {
+		resp.Diagnostics.AddWarning("Machine is not running",
+			fmt.Sprintf("the machine this change was proven against (%s) is %s, so the promotion marker on "+
+				"it cannot be read and this change's record is not verified. A machine that is not running "+
+				"is not drift: start it to have the marker checked again.", state.MachineID.ValueString(), machine.Phase))
 		return
 	}
 	// A promoted change's rollback point is the way out of a failed run: its

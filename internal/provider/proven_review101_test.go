@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/munirlv1/terraform-provider-virtax/internal/client"
+	machinepb "github.com/munirlv1/terraform-provider-virtax/internal/gen/machinepb"
 )
 
 // The tests here cover the third round of fixes to virtax_proven_change:
@@ -331,5 +332,61 @@ func TestProvenMovedMarkerAfterRunNeedsHuman(t *testing.T) {
 	}
 	if runsAfter != runsBefore {
 		t.Errorf("the apply after the moved marker ran the production script %d -> %d times, want no rerun", runsBefore, runsAfter)
+	}
+}
+
+// --- Read on a machine that cannot serve the exec stream -------------------
+
+// A stopped, paused or hibernated machine fails every marker read. That is
+// the machine's power state, not drift in the promotion record: Read warns
+// and keeps the state instead of failing every refresh with a read error.
+func TestProvenReadStoppedMachineWarnsInsteadOfErroring(t *testing.T) {
+	for _, phase := range []struct {
+		name string
+		pb   machinepb.Phase
+	}{
+		{"stopped", machinepb.Phase_PHASE_STOPPED},
+		{"paused", machinepb.Phase_PHASE_PAUSED},
+		{"hibernated", machinepb.Phase_PHASE_HIBERNATED},
+	} {
+		t.Run(phase.name, func(t *testing.T) {
+			f, c := newFakeCluster(t)
+			machineID := seedProvenMachine(f)
+			_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+			f.handler = h
+			out := promoteState(t, c, machineID)
+
+			f.mu.Lock()
+			f.machines[machineID].Phase = phase.pb
+			f.machines[machineID].Wanted = phase.pb
+			f.mu.Unlock()
+
+			got, diags := runProvenRead(t, c, out)
+			if diags.HasError() {
+				t.Fatalf("read diags = %v, want a warning, not an error", diags)
+			}
+			if !diagWarnings(diags, "Machine is not running") {
+				t.Errorf("diagnostics = %v, want a not-running warning", diags)
+			}
+			if got.Status.ValueString() != out.Status.ValueString() {
+				t.Errorf("status = %q, want the state kept as it was (%q)", got.Status.ValueString(), out.Status.ValueString())
+			}
+		})
+	}
+}
+
+// A running machine still gets the full marker verification: the warning
+// path must not have loosened the drift checks.
+func TestProvenReadRunningMachineStillVerifies(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	out := promoteState(t, c, machineID)
+	fs.put(machineID, provenMarkerPath, "otherproof00")
+
+	_, diags := runProvenRead(t, c, out)
+	if !diagWarnings(diags, "Promotion marker holds another change") {
+		t.Errorf("diagnostics = %v, want the another-marker warning on a running machine", diags)
 	}
 }
