@@ -186,7 +186,7 @@ func (r *provenChangeResource) Schema(_ context.Context, _ resource.SchemaReques
 					provenStatusProven, provenStatusPromoted,
 					provenStatusNeedsHuman, provenStatusDisapproved,
 				}},
-				Description: "proven once the script ran clean on the forks, promoted once an approved apply ran it on production, needs_human when it or the check failed in production (no rollback is performed), disapproved when an approve did not match the proof_id.",
+				Description: "proven once the script ran clean on the forks (and again when only a post-run verify read failed with the stamp in place), promoted once an approved apply ran it on production, needs_human when the script or check failed in production or a failure hit after a passing run — the change has taken effect, a human decides (no rollback is performed), disapproved when an approve did not match the proof_id.",
 			},
 			"rollback_point_id": schema.StringAttribute{
 				Computed:    true,
@@ -1725,12 +1725,19 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// with a stamp naming another proof) is a run that never completed, and
 	// the next apply may try again.
 	//
-	// A failure before the run (staging the script, writing the marker) or
-	// after it (writing the stamp) leaves production without a *run* under
-	// this marker, so the status stays proven: the proof still holds, and
-	// the next apply re-enters here — an unstamped marker (when the marker
-	// itself landed) makes the promotion run again, a missing marker
-	// rewrites the files from scratch. A failed run is different: the
+	// Failures split at the run. Before it (staging the script, writing the
+	// marker) nothing has touched production under this marker, so the
+	// status stays proven: the proof still holds, and the next apply
+	// re-enters here — an unstamped marker (when the marker itself landed)
+	// makes the promotion run again, a missing marker rewrites the files
+	// from scratch. Once the run has happened, the change has already taken
+	// effect, and no failure after it may be answered by running the script
+	// again — that re-run would be the provider's own decision over a
+	// production it already changed. So the stamp write and a moved post-run
+	// marker end needs_human for a human to decide, and only the verify
+	// read's own failure stays proven: the run passed and the stamp is in
+	// place, so the next apply's already-promoted check completes the
+	// record without running anything. A failed run is the third thing: the
 	// change may be half-applied, a human decides, and needs_human stands.
 	failStage := func(summary string, err error) {
 		out.Status = types.StringValue(provenStatusProven)
@@ -1787,9 +1794,19 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// plus rename, so a torn write cannot leave a half proof_id under the
 	// stamp's name.
 	if err := writeMachineFileAtomic(ctx, r.client, state.MachineID.ValueString(), provenMarkerPath+".done", state.ProofID.ValueString()); err != nil {
-		writeState(out.Approve)
+		// The run passed, the change has taken effect, and only the record
+		// is incomplete. Re-running the script would be the provider's own
+		// decision over a production it already changed, so no apply may
+		// take it: the status leaves proven, whose unstamped-marker rule
+		// would run it again, and needs_human hands the decision to a
+		// person — finish the record or roll back. The approve resets to
+		// the state's old value, so the unchanged configuration still plans
+		// a diff and the human's next apply of it reaches the gate.
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Write the promotion's done stamp failed", err.Error()+
-			" — the production run passed; the next apply retries the promotion and runs the script again.")
+			" — the production run passed; the change has taken effect, only the completion stamp is missing. "+
+			"The script is NOT run again: a human decides (finish the record or roll back from the rollback point).")
 		return
 	}
 	// Verified, not assumed: the marker and its stamp are read back once the
@@ -1798,16 +1815,30 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 	// what ties both files to this change.
 	finalMarker, merr := readMarker(ctx, r.client, state.MachineID.ValueString())
 	if merr != nil {
-		writeState(out.Approve)
+		// The verify read's own failure: the run passed and the stamp is in
+		// place, so the promotion stands — only its verification is missing.
+		// The status stays proven and the marker's stamp makes the next
+		// approved apply an already-promoted no-op: it verifies the record
+		// without running the script again. The approve still resets (the
+		// claim does not survive a failed apply), so that next apply of the
+		// unchanged configuration plans a diff and reaches the gate.
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Verify promotion marker failed", merr.Error()+
-			" — the run passed and the stamp is written; the next apply verifies without running the script again.")
+			" — the run passed and the stamp is written; the next approved apply verifies the promotion without running the script again.")
 		return
 	}
 	if finalMarker != state.ProofID.ValueString() {
-		writeState(out.Approve)
+		// The run passed but the marker did not survive it: the record the
+		// whole protocol stands on is gone or was moved. Re-running the
+		// script cannot help and would decide over a production the change
+		// already took effect on, so a human decides what stands. The
+		// approve resets so the human's next apply still reaches the gate.
+		out.Status = types.StringValue(provenStatusNeedsHuman)
+		writeState(retryApprove)
 		resp.Diagnostics.AddError("Promotion marker does not hold the proof",
 			fmt.Sprintf("after the run, the marker on production reads %q, not this change's proof %q: "+
-				"something on the machine moved it. The run itself passed; a human decides what stands.",
+				"something on the machine moved it. The run itself passed; the script is NOT run again — "+
+				"a human decides what stands (the rollback point is in rollback_point_id).",
 				finalMarker, state.ProofID.ValueString()))
 		return
 	}

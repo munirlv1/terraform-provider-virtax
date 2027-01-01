@@ -23,12 +23,19 @@ production, re-runs the same script once more on a third fork, then writes a
 promotion marker on production and runs script and check there. That ends
 with `status = "promoted"`. A failure of the script or the check **in the
 run itself** ends with `status = "needs_human"` and the rollback point in
-`rollback_point_id` — the provider never rolls back by itself. A failure
-around the run (staging the files, writing the marker, writing the
-completion stamp after a passing run) keeps `status = "proven"` instead:
-the proof stands and the next apply retries the promotion — by running the
-script again. The machine's run proof (`.ran`, written by the runner the
-moment the check passed) is an artifact of that run, never a decision
+`rollback_point_id` — the provider never rolls back by itself. Once the run
+has happened, no later failure runs the script again: a stamp write that
+fails, or a marker that no longer names this proof when it is read back
+after the run, also ends `needs_human` (the change has taken effect; a
+human decides), and only a failure of the verify read-back keeps
+`status = "proven"` — the run passed and the stamp is in place, so the next
+approved apply verifies the record as a no-op and runs nothing. A failure
+before the run (staging the files, writing the marker) keeps
+`status = "proven"` too: the proof stands and the next apply retries the
+promotion — by running the script again, which is safe there because
+nothing has touched production under this marker yet. The machine's run
+proof (`.ran`, written by the runner the moment the check passed) is an
+artifact of that run, never a decision
 input. An approve that is set on the
 first apply is refused: nothing is proven yet, so there is no proof_id to
 name.
@@ -172,11 +179,13 @@ resource "virtax_proven_change" "tls" {
   `proof_id` is refused before anything runs. Whoever can edit the
   `approve` variable can promote; the binding names *what* is approved,
   not who approved it. Null until a script is proven.
-- `status` (String) `proven` once the script ran clean on the forks, `promoted`
-  once an approved apply ran it on production, `needs_human` when it or the
-  check failed in production (the rollback point is in `rollback_point_id`,
-  no rollback was performed), or `disapproved` when an `approve` did not match
-  the `proof_id` (the matching approve after it promotes).
+- `status` (String) `proven` once the script ran clean on the forks or a
+  post-run verify read-back failed with the stamp in place, `promoted` once
+  an approved apply ran it on production, `needs_human` when the script or
+  the check failed in production or a failure hit after a passing run (the
+  rollback point is in `rollback_point_id`, no rollback was performed), or
+  `disapproved` when an `approve` did not match the `proof_id` (the
+  matching approve after it promotes).
 - `rollback_point_id` (String) The point captured from production at the
   promotion, kept until destroy: what a human rolls back to with
   `virtax_point` when the change must leave.
@@ -240,16 +249,31 @@ re-derived from the cluster. Apply a new capture instead.
   names this proof_id before reporting `promoted`. A second promotion
   of the same script is a no-op; a promotion of another script is refused
   while the marker stands. A marker whose stamp is missing **or holds
-  other content** is not a completed promotion: the next approved apply
-  runs the script again — no file on the machine substitutes for a run the
-  apply observes. The rollback point that predates the run is kept.
+  other content** is not a completed promotion: an approved apply of a
+  resource that still reports `proven` runs the script again — no file on
+  the machine substitutes for a run the apply observes. (A previous apply
+  that failed writing the stamp after a passing run ends `needs_human`
+  instead, and the gate refuses its next apply — see below.) The rollback
+  point that predates the run is kept.
 - A failure staging the files in production (the script or the marker
-  write, or clearing a stale stamp) or writing the `.done` stamp after a
-  passing run leaves the status `proven`: the proof stands and the next
-  apply retries the promotion — running the script again. Only a failed
-  script or check run ends `needs_human`.
-- `needs_human` is a decision for a person: no apply promotes it again, even
-  with the matching approve. Roll production back from the rollback point
+  write, or clearing a stale stamp) leaves the status `proven`: the proof
+  stands and the next apply retries the promotion — running the script
+  again, which is safe there because nothing has touched production under
+  this marker yet. A failure **after** the run is different: the change has
+  already taken effect, so it is never answered by running the script
+  again. A failed `.done` stamp write or a marker that no longer names
+  this proof when it is read back after the run ends `needs_human` for a
+  human to decide; only a failure of the verify read-back itself keeps
+  `proven` — the run passed and the stamp is in place, so the next
+  approved apply verifies the record as an already-promoted no-op and runs
+  nothing. Only a failed script or check run also ends `needs_human`.
+- `needs_human` is a decision for a person: no apply promotes it again,
+  even with the matching approve. It ends the apply whenever the script or
+  its check failed in production, and whenever a failure hit **after** a
+  passing run (the completion stamp could not be written, or the marker no
+  longer names this proof) — the change has taken effect in both cases, and
+  the provider will not decide over it by running the script again. Roll
+  production back from the rollback point
   with `virtax_point` (a manual restore), or replace the resource for a
   fresh proof. A `disapproved` status is different: it only marked one
   refused approve, and the matching approve after it promotes.

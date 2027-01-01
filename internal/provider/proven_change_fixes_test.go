@@ -18,9 +18,9 @@ import (
 //   - a successful promotion leaves every leftover_* set empty while the
 //     rollback point stays in the cluster, named by rollback_point_id,
 //   - the rollback point survives an approve re-assert and a labels change,
-//   - the promotion's retryable failures (staging, marker, done stamp) keep
-//     status proven so the next apply retries, and only a failed run is
-//     needs_human,
+//   - the promotion's retryable failures (staging, marker) keep status
+//     proven so the next apply retries; a done-stamp failure after a
+//     passing run ends needs_human instead (the change took effect),
 //   - the done stamp holds the proof_id, not an anonymous "done",
 //   - destroy removes the marker, its stamp and the staged script — only
 //     what this change's proof owns,
@@ -240,10 +240,11 @@ func TestProvenStageFailureIsRetryable(t *testing.T) {
 	}
 }
 
-// A done-stamp write failure keeps status proven, and the retry (an
-// unstamped marker) re-runs the promotion, reuses the rollback point, and
-// finishes with a stamp that names the proof.
-func TestProvenStampFailureIsRetryable(t *testing.T) {
+// A done-stamp write failure after a passing run ends needs_human: the
+// change has taken effect on production, so the script is not run again —
+// the failed apply resets the approve, and a later apply is refused at the
+// gate (needs_human) before anything runs.
+func TestProvenStampFailureNeedsHuman(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
 	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
@@ -266,29 +267,24 @@ func TestProvenStampFailureIsRetryable(t *testing.T) {
 	if !udiags.hasError() || !udiags.errorNames("Write the promotion's done stamp failed") {
 		t.Fatalf("update diags = %v, want a stamp-write failure", udiags.diags)
 	}
-	if failed.Status.ValueString() != provenStatusProven {
-		t.Errorf("status = %q after a stamp-write failure, want proven (retryable)", failed.Status.ValueString())
+	if failed.Status.ValueString() != provenStatusNeedsHuman {
+		t.Errorf("status = %q after a stamp-write failure, want needs_human (the change took effect)", failed.Status.ValueString())
+	}
+	if failed.Approve.ValueString() != "" {
+		t.Errorf("state approve = %q after the failed apply, want the state's old value reset", failed.Approve.ValueString())
 	}
 	rollback := failed.RollbackPointID.ValueString()
 	if rollback == "" {
 		t.Fatal("no rollback point after the stamp-write failure")
 	}
 
-	// The retry sees the unstamped marker, reuses the rollback point, and
-	// finishes.
-	f.handler = h
-	out, udiags := runProvenUpdateApprove(t, c, failed, proof)
-	if udiags.hasError() {
-		t.Fatalf("retry after the stamp failure: %v", udiags.diags)
+	// The gate refuses the next apply before anything runs: a human decides.
+	_, udiags = runProvenUpdateApprove(t, c, failed, proof)
+	if !udiags.hasError() || !udiags.errorNames("Promotion refused") {
+		t.Fatalf("apply after the stamp failure = %v, want the needs_human gate refusal", udiags.diags)
 	}
-	if out.Status.ValueString() != provenStatusPromoted {
-		t.Errorf("status = %q after the retry, want promoted", out.Status.ValueString())
-	}
-	if out.RollbackPointID.ValueString() != rollback {
-		t.Errorf("the retry replaced the rollback point: %q -> %q", rollback, out.RollbackPointID.ValueString())
-	}
-	if stamp := fs.file(machineID, provenMarkerPath+".done"); stamp != proof {
-		t.Errorf("done stamp = %q, want the proof_id %q", stamp, proof)
+	if fs.file(machineID, provenMarkerPath) != proof {
+		t.Errorf("marker = %q, want the proof %q (the run's record stands)", fs.file(machineID, provenMarkerPath), proof)
 	}
 }
 

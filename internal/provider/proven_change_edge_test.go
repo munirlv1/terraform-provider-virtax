@@ -20,9 +20,8 @@ import (
 //   - name/labels/tags apply in place on every Update path, including the
 //     empty approve and the refused approve, and a labels-only plan
 //     (approve unchanged) promotes normally,
-//   - a done-stamp failure is retried by running the script again — the
-//     machine's `.ran` artifact is never a decision input, and the error
-//     no longer says the promotion "did not run",
+//   - a done-stamp failure after a passing run is needs_human: the change
+//     took effect, so no apply runs the script again — a human decides,
 //   - a torn (partial proof_id) marker is a retryable write, not another
 //     change's marker to refuse.
 
@@ -264,17 +263,14 @@ func TestProvenWrongApproveAppliesLabelsInPlace(t *testing.T) {
 	}
 }
 
-// A stamp-write failure after a passing run leaves the private run-passed
-// record; the retry writes the stamp without running the script again, and
-// its error never claims the promotion "did not run".
-// A stamp write that dies after a passing run is retried by running the
-// script again: the `.ran` file the runner wrote is an artifact on the
-// machine's disk, never evidence the provider decides from — with the stamp
-// missing, an identical promotion's earlier life (or a fork restored from a
-// point captured after a run) could have written the same file. The script
-// is required to be safe to re-run; the retry reuses the pre-run rollback
-// point and finishes promoted.
-func TestProvenStampFailureRetryRunsAgain(t *testing.T) {
+// A stamp-write failure after a passing run does not re-run the script: the
+// change has already taken effect on production, and running it again would
+// be the provider's own decision over a machine it already changed. The
+// status leaves proven (whose unstamped-marker rule would run it again) and
+// ends needs_human for a human to decide; the approve resets so the human's
+// next apply of the unchanged configuration still reaches the gate. The
+// error says the run passed, and never claims the promotion "did not run".
+func TestProvenStampFailureNeedsHumanNoRerun(t *testing.T) {
 	f, c := newFakeCluster(t)
 	machineID := seedProvenMachine(f)
 	fs, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
@@ -300,30 +296,43 @@ func TestProvenStampFailureRetryRunsAgain(t *testing.T) {
 	if !udiags.hasError() || !udiags.errorNames("Write the promotion's done stamp failed") {
 		t.Fatalf("update diags = %v, want a stamp-write failure", udiags.diags)
 	}
-	// The error says the promotion ran and the retry runs it again.
-	if !strings.Contains(diagString(udiags.diags), "the next apply retries the promotion") {
-		t.Errorf("the stamp failure no longer points at a re-run: %v", udiags.diags)
+	// The error says the run passed and no apply will run the script again.
+	msg := diagString(udiags.diags)
+	if !strings.Contains(msg, "the production run passed") || strings.Contains(msg, "runs the script again") {
+		t.Errorf("the stamp failure does not say the run passed without a rerun: %v", udiags.diags)
 	}
-	if failed.Status.ValueString() != provenStatusProven {
-		t.Errorf("status = %q after the stamp failure, want proven (retryable)", failed.Status.ValueString())
+	if failed.Status.ValueString() != provenStatusNeedsHuman {
+		t.Errorf("status = %q after the stamp failure, want needs_human (the change took effect)", failed.Status.ValueString())
+	}
+	// The approve claim did not survive: the next apply of the unchanged
+	// configuration plans a diff and reaches the gate.
+	if failed.Approve.ValueString() != "" {
+		t.Errorf("state approve = %q after the failed apply, want the state's old value reset", failed.Approve.ValueString())
+	}
+	// The run's own artifacts stand: the change took effect, the marker
+	// holds this proof and the runner wrote its run proof — only the stamp
+	// is missing.
+	if fs.file(machineID, provenMarkerPath) != proof {
+		t.Errorf("marker = %q, want the proof %q", fs.file(machineID, provenMarkerPath), proof)
+	}
+	if got := fs.ran(machineID); got != proof {
+		t.Errorf(".ran = %q, want the proof %q this run wrote", got, proof)
+	}
+	if _, ok := fs.files[machineID][provenMarkerPath+".done"]; ok {
+		t.Error("a done stamp exists after the failed write, want none")
 	}
 
-	// The retry: the stamp was missing, so the script runs again — no file
-	// the failed run left is trusted as a substitute for a run the retry
-	// observes. Count the production runs between the two applies.
+	// No apply runs the script again: the next apply of the matching
+	// approve is refused at the gate (needs_human), before anything runs.
 	runsBefore := 0
 	for _, e := range f.execRecord() {
 		if e.Machine == machineID && strings.Contains(strings.Join(e.Command, " "), "if [ ! -f ") {
 			runsBefore++
 		}
 	}
-	f.handler = h
-	out, udiags := runProvenUpdateApprove(t, c, failed, proof)
-	if udiags.hasError() {
-		t.Fatalf("retry after the stamp failure: %v", udiags.diags)
-	}
-	if out.Status.ValueString() != provenStatusPromoted {
-		t.Errorf("status = %q after the retry, want promoted", out.Status.ValueString())
+	_, udiags = runProvenUpdateApprove(t, c, failed, proof)
+	if !udiags.hasError() || !udiags.errorNames("Promotion refused") {
+		t.Fatalf("apply after the stamp failure = %v, want the needs_human gate refusal", udiags.diags)
 	}
 	runsAfter := 0
 	for _, e := range f.execRecord() {
@@ -331,17 +340,8 @@ func TestProvenStampFailureRetryRunsAgain(t *testing.T) {
 			runsAfter++
 		}
 	}
-	if runsAfter != runsBefore+1 {
-		t.Errorf("the retry ran the production script %d -> %d times, want exactly one more run", runsBefore, runsAfter)
-	}
-	// The old `.ran` was cleared before the run, and the retry's own run
-	// rewrote it with the same proof: the proof beside the finished stamp
-	// is this run's write.
-	if got := fs.ran(machineID); got != proof {
-		t.Errorf(".ran after the retry = %q, want the proof %q from this run", got, proof)
-	}
-	if stamp := fs.file(machineID, provenMarkerPath+".done"); stamp != proof {
-		t.Errorf("done stamp = %q, want the proof_id %q", stamp, proof)
+	if runsAfter != runsBefore {
+		t.Errorf("the apply after a stamp failure ran the production script %d -> %d times, want no rerun", runsBefore, runsAfter)
 	}
 }
 
