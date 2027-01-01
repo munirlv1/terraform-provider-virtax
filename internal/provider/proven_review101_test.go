@@ -1,17 +1,201 @@
 package provider
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"google.golang.org/grpc/codes"
+
+	"github.com/munirlv1/terraform-provider-virtax/internal/client"
 )
 
 // The tests here cover the third round of fixes to virtax_proven_change:
+//   - the replace guard reads null and "" as the same "no approve" (a failed
+//     apply leaves "" in the state; an omitted approve plans null), so the
+//     documented replace-after-needs_human recovery plans,
+//   - the empty-approve no-op mirrors the plan's approve shape instead of
+//     pinning "", so null and "" converge instead of diffing forever,
 //   - a verify-read failure after a passing run stays proven and the next
 //     approved apply completes the record as an already-promoted no-op,
 //   - a marker moved after a passing run ends needs_human: no apply runs
-//     the script again over a change that already took effect.
+//     the script again over a change that already took effect,
+//   - Read on a machine whose phase cannot serve the exec stream warns
+//     instead of failing every refresh with a read error.
+
+// --- the replace guard: null and "" are the same "no approve" --------------
+
+// A replacement whose state holds the "" a failed apply left and whose plan
+// omits the approve (null) plans: the two shapes are the same "no approve",
+// and refusing them would block the documented recovery from needs_human —
+// replace the resource for a fresh proof, approve left out.
+func TestProvenModifyPlanAllowsReplacementOverEmptyStateApprove(t *testing.T) {
+	ctx := context.Background()
+	r := &provenChangeResource{}
+	sch := schemaOf(t, r)
+	configure(t, r, nil)
+
+	for name, planApprove := range map[string]types.String{
+		"omitted approve": types.StringNull(),
+		"empty approve":   types.StringValue(""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := provenChangeModel{
+				ID: types.StringValue("pcv-aaaaaaaaaaaa"), MachineID: types.StringValue("mch_1"),
+				Task: types.StringValue("t"), AgentCommand: types.StringValue("c"), Check: types.StringValue(strings.Repeat("k", 40)),
+				Script: types.StringValue("s"), ProofID: types.StringValue("aaaaaaaaaaaa"),
+				Status: types.StringValue(provenStatusNeedsHuman),
+				// The approve a failed apply left in the state.
+				Approve: types.StringValue(""),
+				Name:    types.StringNull(),
+				Labels:  types.MapNull(types.StringType), Tags: types.ListNull(types.StringType),
+				LeftoverForks: types.SetNull(types.StringType), LeftoverDisks: types.SetNull(types.StringType),
+				LeftoverPoints: types.SetNull(types.StringType),
+			}
+			plan := state
+			plan.MachineID = types.StringValue("mch_2") // the replacement
+			plan.Approve = planApprove
+
+			st := tfsdk.State{Schema: sch}
+			if diags := st.Set(ctx, state); diags.HasError() {
+				t.Fatalf("state: %v", diags)
+			}
+			planned := tfsdk.Plan{Schema: sch}
+			if diags := planned.Set(ctx, plan); diags.HasError() {
+				t.Fatalf("plan: %v", diags)
+			}
+			resp := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: sch, Raw: planned.Raw}}
+			(r).ModifyPlan(ctx, resource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: sch, Raw: planned.Raw}, Plan: planned, State: st,
+			}, resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("a replacement carrying no approve must plan: %v", resp.Diagnostics)
+			}
+		})
+	}
+}
+
+// An approve that may still carry a value — an unknown the configuration
+// resolves later — rides into the replacement's create and is refused at
+// plan, exactly like a set one.
+func TestProvenModifyPlanRefusesUnknownApproveOnReplacement(t *testing.T) {
+	ctx := context.Background()
+	r := &provenChangeResource{}
+	sch := schemaOf(t, r)
+	configure(t, r, nil)
+
+	state := provenChangeModel{
+		ID: types.StringValue("pcv-aaaaaaaaaaaa"), MachineID: types.StringValue("mch_1"),
+		Task: types.StringValue("t"), AgentCommand: types.StringValue("c"), Check: types.StringValue(strings.Repeat("k", 40)),
+		Script: types.StringValue("s"), ProofID: types.StringValue("aaaaaaaaaaaa"),
+		Status: types.StringValue(provenStatusProven), Name: types.StringNull(),
+		Labels: types.MapNull(types.StringType), Tags: types.ListNull(types.StringType),
+		LeftoverForks: types.SetNull(types.StringType), LeftoverDisks: types.SetNull(types.StringType),
+		LeftoverPoints: types.SetNull(types.StringType),
+	}
+	plan := state
+	plan.MachineID = types.StringValue("mch_2")
+	plan.Approve = types.StringUnknown()
+
+	st := tfsdk.State{Schema: sch}
+	if diags := st.Set(ctx, state); diags.HasError() {
+		t.Fatalf("state: %v", diags)
+	}
+	planned := tfsdk.Plan{Schema: sch}
+	if diags := planned.Set(ctx, plan); diags.HasError() {
+		t.Fatalf("plan: %v", diags)
+	}
+	resp := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: sch, Raw: planned.Raw}}
+	(r).ModifyPlan(ctx, resource.ModifyPlanRequest{
+		Config: tfsdk.Config{Schema: sch, Raw: planned.Raw}, Plan: planned, State: st,
+	}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("an unknown approve on a replacement was not refused at plan time")
+	}
+	if got := resp.Diagnostics.Errors()[0].Summary(); got != "Approve cannot ride a replacement" {
+		t.Fatalf("summary = %q", got)
+	}
+}
+
+// --- the empty-approve no-op mirrors the plan's approve shape --------------
+
+// runProvenUpdateWithApprove runs one Update whose plan carries the given
+// approve value over the given state (everything else unchanged).
+func runProvenUpdateWithApprove(t *testing.T, c client.Client, state provenChangeModel, approve types.String) (provenChangeModel, diagSet) {
+	t.Helper()
+	ctx := context.Background()
+	r := &provenChangeResource{}
+	sch := schemaOf(t, r)
+	configure(t, r, c)
+	st := tfsdk.State{Schema: sch}
+	if diags := st.Set(ctx, state); diags.HasError() {
+		t.Fatalf("state: %v", diags)
+	}
+	plan := state
+	plan.Approve = approve
+	planned := tfsdk.Plan{Schema: sch}
+	if diags := planned.Set(ctx, plan); diags.HasError() {
+		t.Fatalf("plan: %v", diags)
+	}
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: sch, Raw: st.Raw}}
+	r.Update(ctx, resource.UpdateRequest{
+		Config: tfsdk.Config{Schema: sch, Raw: planned.Raw}, Plan: planned, State: st,
+	}, resp)
+	var got provenChangeModel
+	if resp.State.Raw.IsNull() {
+		return got, diagSet{resp.Diagnostics}
+	}
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("resulting state: %v", diags)
+	}
+	return got, diagSet{resp.Diagnostics}
+}
+
+// The empty-approve no-op writes the plan's approve shape, not a pinned "":
+// an omitted approve plans null, and "" over that null would never converge
+// — every later apply of the unchanged configuration would plan the same
+// in-place diff. Both directions converge here: state "" over plan null
+// lands null, state null over plan "" lands "".
+func TestProvenClearApproveMirrorsPlanShape(t *testing.T) {
+	f, c := newFakeCluster(t)
+	machineID := seedProvenMachine(f)
+	_, h := fsHandler("echo promoted-by-test > /var/lib/demo/changed\n")
+	f.handler = h
+	promoted := promoteState(t, c, machineID)
+
+	cases := []struct {
+		name     string
+		plan     types.String
+		wantNull bool
+	}{
+		{"omitted approve plans null, state holds empty", types.StringNull(), true},
+		{"empty approve plans empty, state holds null", types.StringValue(""), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The state's approve starts at the opposite shape each time.
+			state := promoted
+			if tc.wantNull {
+				state.Approve = types.StringValue("")
+			} else {
+				state.Approve = types.StringNull()
+			}
+			out, udiags := runProvenUpdateWithApprove(t, c, state, tc.plan)
+			if udiags.hasError() {
+				t.Fatalf("clear approve: %v", udiags.diags)
+			}
+			if out.Status.ValueString() != provenStatusPromoted {
+				t.Errorf("status = %q, want promoted kept on the cleared approve", out.Status.ValueString())
+			}
+			if out.Approve.IsNull() != tc.wantNull {
+				t.Errorf("state approve = %v (null: %v), want null: %v", out.Approve, out.Approve.IsNull(), tc.wantNull)
+			}
+		})
+	}
+}
 
 // --- the post-run verify failure completes without a re-run ----------------
 

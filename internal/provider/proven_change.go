@@ -287,11 +287,17 @@ func (r *provenChangeResource) ModifyPlan(ctx context.Context, req resource.Modi
 	// The plan's approve is what the configuration names: the attribute has
 	// no Computed side and no UseStateForUnknown, so the plan carries the
 	// config's value verbatim — including the null an omitted approve
-	// plans. Anything other than the state's exact value would ride into
-	// the replacement's create and be refused there, after the destroy.
-	approving := !plan.Approve.IsNull() && plan.Approve.ValueString() != ""
-	sameApprove := plan.Approve.Equal(state.Approve)
-	if approving || !sameApprove {
+	// plans. Null and "" are the same "no approve" everywhere else in this
+	// resource (a failed apply resets the state's approve to "", an omitted
+	// approve plans null), so the two shapes must not read as a changed
+	// approve: the documented recovery from needs_human — replace the
+	// resource for a fresh proof, approve left out — would otherwise be
+	// refused at plan, because the failed apply left "" in the state. Only
+	// a real approve value, or an unknown one that may still resolve to a
+	// value, rides into the replacement's create and is refused here.
+	approving := plan.Approve.IsUnknown() ||
+		(!plan.Approve.IsNull() && plan.Approve.ValueString() != "")
+	if approving || plan.Approve.ValueString() != state.Approve.ValueString() {
 		resp.Diagnostics.AddError("Approve cannot ride a replacement",
 			"this plan replaces the resource (machine_id, task, agent_command or check changed), and a replacement's "+
 				"create refuses an approve: nothing is proven yet, there is no proof_id to match. The destroy half of "+
@@ -1356,8 +1362,15 @@ func (r *provenChangeResource) Update(ctx context.Context, req resource.UpdateRe
 		// This is a no-op whatever the status is — a promoted change keeps
 		// its status, its marker and its rollback point — but a name, labels
 		// or tags change in the same plan still applies in place.
+		//
+		// The approve the state records mirrors the plan's shape, not a
+		// forced "": an omitted approve plans null (the attribute has no
+		// UseStateForUnknown), and writing "" over that null pins a value
+		// the configuration does not carry — the null-vs-"" pair never
+		// converges, so every later apply of the unchanged configuration
+		// plans the same in-place diff forever.
 		out := state
-		out.Approve = types.StringValue("")
+		out.Approve = plan.Approve
 		applyDescribed(&out)
 		resp.Diagnostics.Append(resp.State.Set(ctx, out)...)
 		return

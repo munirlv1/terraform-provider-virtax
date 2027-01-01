@@ -44,12 +44,18 @@ Every helper name, label and tag travels to the cluster, but `name`,
 `labels` and `tags` are also configuration an Update applies in place — on
 every Update path, including an approve taken away (empty) and an approve
 refused as wrong: only `machine_id`, `task`, `agent_command` and `check`
-replace the resource. A replacement that carries an `approve` (a changed or
-re-set one, or an omitted one over a set state) is refused at plan: the
-replacement's create refuses any approve, and that refusal used to surface
+replace the resource. A replacement whose plan names an `approve` (any
+non-empty value, or an unknown that may resolve to one) is refused at
+plan: the replacement's create
+refuses any approve, and that refusal used to surface
 only at apply — after the destroy half had already removed the production
-marker, the rollback point and the proof record. Approve only after the
-replacement has applied and reported `status = "proven"`, or split the plan:
+marker, the rollback point and the proof record. Empty and omitted are
+the same "no approve": a replacement carrying neither plans fine, even
+when the state still records an approve from an earlier failed apply (a
+failed apply resets the approve to the state's empty value, and that ""
+must not read as a changed approve). Approve only after the replacement
+has applied and
+reported `status = "proven"`, or split the plan:
 keep the approve out of it and re-add it on the next apply.
 
 The agent's LLM API key and SSH key come from the provider's own environment
@@ -152,7 +158,10 @@ resource "virtax_proven_change" "tls" {
   means not yet approved; an approve on the create apply is refused, since
   nothing is proven to name. A value that does not match the current script's
   `proof_id` is refused and marks the resource `disapproved`; the matching
-  value promotes, from `proven` and from `disapproved` alike.
+  value promotes, from `proven` and from `disapproved` alike. Omitted and
+  empty are the same "no approve": either shape clears the other from the
+  state (an omitted approve does not stay pinned as ""), so the unchanged
+  configuration converges after the approve is taken away.
 - `name` (String) Base of the resource's helper machines' and points' names;
   the cluster assigns one when omitted. The helper names build on it: base +
   `-pc-a`, `-pc-b`, `-pc-c` and the points' suffixes.
