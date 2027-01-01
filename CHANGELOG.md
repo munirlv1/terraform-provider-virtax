@@ -5,6 +5,11 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.9] - 2027-01-01
+
+### Fixed
+- proven_change stamp failure needs human, no rerun; Read warns when stopped; replace guard; approve null converges.
+
 ## [0.4.8] - 2027-01-01
 
 ### Fixed
