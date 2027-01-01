@@ -10,6 +10,19 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 - proven_change stamp failure needs human, no rerun; Read warns when stopped; replace guard; approve null converges.
 
+The 0.4.9 fixes are covered by unit tests. The proven-change
+prove → refuse → approve → promote path was additionally exercised
+live against a single-node virtax cluster (rules 16) while preparing
+the 0.4.9 live demo. On 2027-01-01, after the cluster's in-place
+upgrade to virtax 0.1.30, the same deterministic cycle re-ran green
+(prove, promote, no-op re-assert, approve cleared, replace with a
+re-prove, promote again, approve `""` converging with an omitted one,
+a stopped-machine refresh warning instead of an error, destroy with a
+clean inventory), and the full acceptance suite ran green against
+0.1.30 (all 28 scenarios, `ACCEPTANCE-OK`) — one scenario from a
+corrected scratch copy, see the README's "Hackathon scope and
+verification".
+
 ## [0.4.8] - 2027-01-01
 
 ### Fixed

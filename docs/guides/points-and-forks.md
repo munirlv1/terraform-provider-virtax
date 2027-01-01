@@ -18,8 +18,10 @@ on the full live acceptance suite against virtax 0.1.29 on 2026-12-31
 (all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active) — the build the
 provider names as verified; 0.1.26 is only the warning threshold, not a
 verified build — including the fork-import adoption
-described below. The suite has not been re-run after the 0.4.5 through
-0.4.8 code changes; those are covered by unit tests only.
+described below, and the 0.4.9 tree re-ran green against virtax 0.1.30
+on 2027-01-01 (all 28 scenarios, `ACCEPTANCE-OK`, rules 16 active).
+Earlier "not re-run since" caveats applied to the 0.4.5 through 0.4.8
+changes; the 0.1.30 run covers them.
 
 ## Capture happens once, at create
 

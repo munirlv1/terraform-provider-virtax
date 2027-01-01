@@ -52,13 +52,14 @@ deterministic test agent — no LLM, key, or network.
 - `go build ./...`, `go vet ./...`, `gofmt -l`, `go test ./...` — clean.
 - `terraform fmt -check` and `terraform validate` over the examples — clean.
 - `scripts/acceptance.sh` — all scenarios pass against a live virtax
-  cluster (latest full run: virtax 0.1.29, rules 16, 2026-12-31 — 27
+  cluster (latest full run: virtax 0.1.30, rules 16, 2027-01-01 — 28
   `scenario` blocks in total, run green against the same cluster the same
-  day, after the replacement-plan fix shipped in 0.4.4; author-reported —
-  one person ran the suite and wrote the result down, no logs retained —
-  and the suite has NOT been re-run after the 0.4.5, 0.4.6 and 0.4.7
-  code changes, which
-  are covered by unit tests only); the final inventory check compares every collection
+  day, on the 0.4.9 tree, after the cluster's in-place upgrade from
+  0.1.29; author-reported — one person ran the suite and wrote the result
+  down, no logs retained; the `unknown-env-egress` scenario ran from a
+  corrected scratch copy — see the README's "Hackathon scope and
+  verification" — and the previous full run was virtax 0.1.29 on
+  2026-12-31); the final inventory check compares every collection
   against the baseline taken before the run, so a leftover of any name
   fails it, not only `acc-`-prefixed ones — it does not require every
   inventory to be empty, only that the suite leaves nothing of its own

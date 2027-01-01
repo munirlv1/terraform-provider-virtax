@@ -5,9 +5,10 @@
 > provider manages. It tracks the cluster's public control API and is
 > verified against virtax **0.1.29** (clusters older than 0.1.26 warn at
 > configure time; 0.1.26–0.1.28 configure silently but are not what the
-> live runs verified — the live claims are author-reported, and the suite
-> has not been re-run after the 0.4.5, 0.4.6, 0.4.7 and 0.4.8 code
-> changes). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> live runs verified — the live claims are author-reported). The full
+> suite re-ran green against virtax **0.1.30** on 2027-01-01 on the 0.4.9
+> tree — one scenario from a corrected scratch copy, see "Hackathon scope
+> and verification"). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
 
@@ -141,10 +142,11 @@ reference is
   verify output whose exact bytes carry one is rejected before anything is
   proven.
 
-Verified against virtax **0.1.29 (rules 16)** on 2026-12-31 — author-reported
+Verified against virtax **0.1.29 (rules 16)** on 2026-12-31, and again
+against virtax **0.1.30 (rules 16)** on 2027-01-01 — author-reported
 (one person ran the suite and wrote the result down; no logs retained): the
-live acceptance suite ran green end to end (27 scenarios, `ACCEPTANCE-OK`)
-plus a
+live acceptance suite ran green end to end (all 28 scenarios,
+`ACCEPTANCE-OK`) plus a
 full deterministic `virtax_proven_change` live cycle — prove, promote,
 no-op re-assert, replace with a re-prove, promote again, destroy with a clean
 inventory — run on the same cluster the same day (that scenario lives in
@@ -197,11 +199,13 @@ objects by `id` or by `name`.
 
 Prerequisite: a running virtax cluster you can reach, with an API key
 (`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
-The provider is verified against virtax **0.1.29** (that claim is
-author-reported — see "Hackathon scope and verification"); clusters older than
+The provider is verified against virtax **0.1.29**, and the full live
+suite re-ran green against virtax **0.1.30** on 2027-01-01 (that 0.1.30
+claim is author-reported — see "Hackathon scope and verification");
+clusters older than
 **0.1.26** warn at configure time (0.1.26–0.1.28 configure without a
 warning, but they are the warning's threshold, not verified builds — the
-live runs were on 0.1.29).
+live runs were on 0.1.29 and 0.1.30).
 
 ```hcl
 terraform {
@@ -387,20 +391,26 @@ The hackathon included verification work, with the following scope and limits:
   afterwards and run green against the same cluster on 2026-12-30 (the
   suite's 25th scenario of 27), and against virtax 0.1.29 on 2026-12-31
   (all 27 scenarios, `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 16
-  active, on the 0.4.4 tree) after a replacement-plan fix (below); no
+  active, on the 0.4.4 tree) after a replacement-plan fix (below). The
+  0.4.9 tree was author-reported green against virtax 0.1.30 on
+  2027-01-01 (all 28 scenarios — the suite gained a 28th in `e13325e` —
+  `ACCEPTANCE-OK`, in-place-upgraded cluster, rules 16 active, plus the
+  full deterministic `virtax_proven_change` live cycle and live checks of
+  the 0.4.9 approve-null and stopped-machine Read behaviour); no
   logs or
   other artifacts are retained. **Every live-run claim in this README and
   the CHANGELOG is author-reported: one person ran the suite, read the
   output and wrote the result down — no logs, recordings or other
   artifacts are retained, and nothing here was verified by a second
-  party or a machine.** The live suite has NOT been re-run after the
-  0.4.5, 0.4.6, 0.4.7 and 0.4.8 code changes (the agent-wrapper rework, the
-  replacement-plan carve-out reversal, the version-comparison fix, the
-  replacement-plan unknown-element placeholders, the from=[]
-  public-port semantics work, the legacy secret-file mode convergence,
-  and the acceptance-script guard): the
-  last full run covered the 0.4.4 tree on virtax 0.1.29, and the
-  changes since are covered by unit tests only. Virtax 0.1.22+
+  party or a machine.** One 0.1.30-suite scenario
+  (`unknown-env-egress`, added in `e13325e` after the last full run) is
+  unrunnable as committed: it plans a required variable that is never
+  set, so Terraform aborts before the provider's refusal can appear; the
+  run used a scratch copy of the suite whose version of that scenario
+  asserts the live-true behaviour instead (resolvable unknown env/egress
+  values plan clean — verified live with `uuid()` — and the refusal
+  itself is covered by unit tests); the repo script is unchanged and the
+  scenario still needs its own fix. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 
