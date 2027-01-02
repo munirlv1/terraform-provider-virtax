@@ -29,23 +29,29 @@ import (
 // assume and gets the warning.
 const (
 	minimumClusterBuild  = "0.1.26"
-	verifiedClusterBuild = "0.1.29"
+	verifiedClusterBuild = "0.1.30"
 )
 
 // clusterBuildOlder reports whether the cluster's build string is older than
 // the threshold build. Both are dotted numeric builds (0.1.26): they are
 // compared component by component as numbers — a string comparison would
 // call 0.1.9 older than nothing and newer than 0.1.26 ("0.1.9" > "0.1.26"
-// byte-wise). A build that does not fully parse (a suffix, an empty
-// component) is treated as older, so an unparseable build warns rather than
-// silently passing.
+// byte-wise). A component may carry a build-metadata suffix
+// ("0.1.30+dba406"): its numeric prefix is the component, and the hash
+// after it is not a version — an unknown hash is not older. A component
+// with no numeric prefix at all (or an empty one) is treated as older, so
+// an unparseable build warns rather than silently passing. The one
+// exception is a bare build hash (isBareBuildHash): unknown, not older.
 func clusterBuildOlder(build, threshold string) bool {
+	if isBareBuildHash(build) {
+		return false
+	}
 	bParts := strings.Split(build, ".")
 	tParts := strings.Split(threshold, ".")
 	for i := 0; i < len(bParts) || i < len(tParts); i++ {
 		b, t := -1, -1
 		if i < len(bParts) {
-			if n, err := strconv.Atoi(strings.TrimSpace(bParts[i])); err == nil {
+			if n, ok := numericPrefix(bParts[i]); ok {
 				b = n
 			}
 		}
@@ -62,6 +68,46 @@ func clusterBuildOlder(build, threshold string) bool {
 		}
 	}
 	return false
+}
+
+// numericPrefix parses the leading digits of one build component:
+// "30+dba406" is 30, "30" is 30, "dba406" has no numeric prefix.
+func numericPrefix(part string) (int, bool) {
+	part = strings.TrimSpace(part)
+	end := 0
+	for end < len(part) && part[end] >= '0' && part[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(part[:end])
+	return n, err == nil
+}
+
+// isBareBuildHash reports whether the build string is a bare commit hash
+// with no version in it at all — the shape a virtax 0.1.30 cluster
+// actually reports ("dba406df9d07b3d9"). A hash carries no ordering, so it
+// is unknown, not older: warning on it would fire on the verified build
+// itself. The shape is kept narrow — 7 to 40 hex characters with at
+// least one a-f letter — so garbage and pure numbers still warn.
+func isBareBuildHash(build string) bool {
+	build = strings.TrimSpace(build)
+	if len(build) < 7 || len(build) > 40 {
+		return false
+	}
+	letter := false
+	for i := 0; i < len(build); i++ {
+		c := build[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+			letter = true
+		default:
+			return false
+		}
+	}
+	return letter
 }
 
 type virtaxProvider struct {

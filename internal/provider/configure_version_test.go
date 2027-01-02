@@ -49,11 +49,11 @@ func (v *versionFake) Version(ctx context.Context, req *clusterctlpb.VersionRequ
 func TestConfigureClusterVersionWarnings(t *testing.T) {
 	t.Setenv("VIRTAX_API_KEY", "k")
 
-	// A cluster at the verified build (0.1.29) and one at the warning
+	// A cluster at the verified build (0.1.30) and one at the warning
 	// threshold (0.1.26): no old-build warning, but the identity line is
 	// there. The threshold stays below the verified build — see the
 	// minimumClusterBuild comment — so both shapes are pinned.
-	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.29", 16, false))
+	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.30", 16, false))
 	diags, client := configureProvider(t, map[string]any{})
 	if client == nil {
 		t.Fatalf("configure against the version fake errored: %s", diags)
@@ -76,7 +76,22 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 		t.Errorf("diags = %s, want no old-build warning at the warning threshold", diags)
 	}
 
-	// An older build warns. The warning names the verified build (0.1.29) —
+	// A bare build hash — the shape a 0.1.30 cluster actually reports —
+	// is unknown, not older: no old-build warning, and the identity line
+	// names the hash.
+	t.Setenv("VIRTAX_API", startVersionFake(t, "dba406df9d07b3d9", 16, false))
+	diags, client = configureProvider(t, map[string]any{})
+	if client == nil {
+		t.Fatalf("configure against the version fake errored: %s", diags)
+	}
+	if hasWarning(diags, "older than what this provider is verified against") {
+		t.Errorf("diags = %s, want no old-build warning for a bare build hash", diags)
+	}
+	if id := warningOf(diags, "Cluster identity"); !strings.Contains(id, "dba406df9d07b3d9") {
+		t.Errorf("identity line = %q, want it to name the build hash", id)
+	}
+
+	// An older build warns. The warning names the verified build (0.1.30) —
 	// the claim of the live runs — and says the threshold is only the
 	// warning's, so the message itself never reads 0.1.26 as verified.
 	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.20", 14, false))
@@ -85,7 +100,7 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 		t.Fatalf("diags = %s, want the old-build warning", diags)
 	}
 	old := warningOf(diags, "older than what this provider is verified against")
-	for _, want := range []string{"0.1.20", "verified against 0.1.29"} {
+	for _, want := range []string{"0.1.20", "verified against 0.1.30"} {
 		if !strings.Contains(old, want) {
 			t.Errorf("old-build warning = %q, want it to name %s", old, want)
 		}
@@ -98,7 +113,7 @@ func TestConfigureClusterVersionWarnings(t *testing.T) {
 	}
 
 	// A raise in progress warns.
-	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.29", 16, true))
+	t.Setenv("VIRTAX_API", startVersionFake(t, "0.1.30", 16, true))
 	diags, _ = configureProvider(t, map[string]any{})
 	if !hasWarning(diags, "mid-upgrade") {
 		t.Fatalf("diags = %s, want the mid-upgrade warning", diags)
@@ -136,16 +151,26 @@ func TestClusterBuildOlderComparesSemver(t *testing.T) {
 		build string
 		want  bool
 	}{
-		{"0.1.9", true},     // the string case: "0.1.9" > "0.1.26" byte-wise
-		{"0.1.25", true},    // just below
-		{"0.1.26", false},   // at the threshold
-		{"0.1.27", false},   // above
-		{"0.1.29", false},   // the verified build
+		{"0.1.9", true},   // the string case: "0.1.9" > "0.1.26" byte-wise
+		{"0.1.25", true},  // just below
+		{"0.1.26", false}, // at the threshold
+		{"0.1.27", false}, // above
+		{"0.1.29", false},
 		{"0.2.0", false},    // a newer minor
 		{"1.0.0", false},    // a newer major
 		{"0.1.26.1", false}, // a patch above
 		{"0.1", true},       // a shorter build reads as older
-		{"0.1.dev", true},   // a non-numeric component reads as older
+		{"0.1.dev", true},
+		{"0.1.30+dba406", false},
+		{"0.1.26+dba406", false},
+		{"0.1.25+dba406", true},
+		{"0.1.30", false},           // the verified build
+		{"dba406df9d07b3d9", false}, // a bare build hash: unknown, not older
+		{"DBA406DF9D07B3D9", false}, // uppercase hash, same
+		{"garbage", true},           // not hex: still warns
+		{"zzzzzzz", true},           // seven non-hex letters: still warns
+		{"dba406!", true},           // punctuation breaks the hash shape
+		{"", true},                  // empty reads as older
 	} {
 		if got := clusterBuildOlder(tc.build, minimumClusterBuild); got != tc.want {
 			t.Errorf("clusterBuildOlder(%q, %q) = %v, want %v", tc.build, minimumClusterBuild, got, tc.want)

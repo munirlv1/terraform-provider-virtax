@@ -1287,52 +1287,73 @@ EOF
   done
 done
 
-echo "== unknown env and egress values refuse the RPC at apply =="
+echo "== unknown env and egress values plan as known after apply =="
 scenario unknown-env-egress
 # An env value, an env_secret reference, an env_from store, a secret file and
-# an egress rule that is still unknown at apply each carry their own refusal:
-# the exact attribute names the value, and no machine RPC runs (there is
-# nothing real to point at here; the refusal fires before the first one).
-for fragment in 'env = { FOO = var.unset }' 'env_secret = { FOO = var.unset }' \
-  'env_from = [var.unset]' 'secret_files = [{ path = "/run/s", secret = var.unset }]'; do
+# an egress rule that is still unknown at plan (a conditional on a disk this
+# same apply creates, the inside-unknown pattern) plan as known after apply:
+# the attribute shows in the plan and Terraform itself does not fail. A value
+# still unresolved at RPC time is refused by the provider guard, which the
+# unit tests cover; var.unset cannot test any of this, because Terraform
+# refuses it before the provider runs.
+for fragment in 'env = { FOO = virtax_disk.later.id == "never" ? "a" : "b" }' \
+  'env_secret = { FOO = virtax_disk.later.id == "never" ? "sto_x/a" : "sto_x/b" }' \
+  'env_from = [virtax_disk.later.id == "never" ? "sto_x" : "sto_y"]' \
+  'secret_files = [{ path = "/run/s", secret = virtax_disk.later.id == "never" ? "sto_x/a" : "sto_x/b" }]'; do
   cat > main.tf <<EOF
 terraform {
   required_providers { virtax = { source = "munirlv1/virtax" } }
 }
-variable "unset" { type = string }
 provider "virtax" {}
+resource "virtax_disk" "later" {
+  name       = "acc-unknown-env-later"
+  size_bytes = 1073741824
+}
 resource "virtax_machine" "m" {
   name    = "acc-unknown-env"
   disk_id = "dsk_x"
   $fragment
 }
 EOF
-  if "$TF" plan -no-color >plan.txt 2>&1; then
-    echo "an unknown environment value planned without a refusal: $fragment" >&2
+  "$TF" plan -no-color >plan.txt 2>&1 || {
+    echo "an unknown environment value failed plan instead of planning known after apply: $fragment" >&2
+    cat plan.txt >&2
+    exit 1
+  }
+  if grep -q 'No value for required variable' plan.txt; then
+    echo "plan failed in Terraform, not the provider: $fragment" >&2
     exit 1
   fi
-  grep -qE 'Unresolved (create|update) value|must be known' plan.txt
   grep -qE 'env|secret_files' plan.txt
+  grep -q 'known after apply' plan.txt
 done
 cat > main.tf <<'EOF'
 terraform {
   required_providers { virtax = { source = "munirlv1/virtax" } }
 }
-variable "unset" { type = string }
 provider "virtax" {}
+resource "virtax_disk" "later" {
+  name       = "acc-unknown-egress-later"
+  size_bytes = 1073741824
+}
 resource "virtax_machine" "m" {
-  name       = "acc-unknown-egress"
-  disk_id    = "dsk_x"
-  network_id = "net_x"
-  egress_rules = [{ action = var.unset, to = "10.0.0.0/8" }]
+  name         = "acc-unknown-egress"
+  disk_id      = "dsk_x"
+  network_id   = "net_x"
+  egress_rules = [{ action = virtax_disk.later.id == "never" ? "allow" : "deny", to = "10.0.0.0/8" }]
 }
 EOF
-if "$TF" plan -no-color >plan.txt 2>&1; then
-  echo "an unknown egress rule planned without a refusal" >&2
+"$TF" plan -no-color >plan.txt 2>&1 || {
+  echo "an unknown egress rule failed plan instead of planning known after apply" >&2
+  cat plan.txt >&2
+  exit 1
+}
+if grep -q 'No value for required variable' plan.txt; then
+  echo "plan failed in Terraform, not the provider" >&2
   exit 1
 fi
-grep -qE 'must be known before a machine RPC|Invalid egress action' plan.txt
 grep -q 'egress' plan.txt
+grep -q 'known after apply' plan.txt
 
 echo "== egress values unknown at plan are applied at apply =="
 scenario egress-unknown
