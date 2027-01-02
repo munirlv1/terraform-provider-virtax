@@ -5,6 +5,22 @@ All notable changes to `terraform-provider-virtax` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- A cluster that reports only a bare build hash (no version) at
+  configure time is now treated as unknown, not older than the minimum:
+  the older-than-0.1.26 warning no longer fires on it. Garbage and
+  genuinely older numeric versions still warn. The verified build named
+  at configure time is now virtax 0.1.30, matching the live runs below.
+- The acceptance suite's `unknown-env-egress` scenario now runs as
+  committed: its unknown value comes from a resource made in the same
+  apply (planned known after apply) instead of an unset required
+  variable that made Terraform abort before the provider was reached.
+  Re-ran green from the repo script against virtax 0.1.30 (rules 16) on
+  2027-01-02, author-reported; the 2027-01-01 full-suite run below took
+  that one scenario from a corrected scratch copy, as its entry says.
+
 ## [0.4.9] - 2027-01-01
 
 ### Fixed

@@ -15,11 +15,13 @@ the behaviour you need to plan around. Its original verification against the
 provider and virtax 0.1.23 in December 2026 was author-reported; no logs or
 other artifacts are retained. The 0.4.4 tree was author-reported green
 on the full live acceptance suite against virtax 0.1.29 on 2026-12-31
-(all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active) — the build the
-provider names as verified; 0.1.26 is only the warning threshold, not a
-verified build — including the fork-import adoption
-described below, and the 0.4.9 tree re-ran green against virtax 0.1.30
-on 2027-01-01 (all 28 scenarios, `ACCEPTANCE-OK`, rules 16 active).
+(all 27 scenarios, `ACCEPTANCE-OK`, rules 16 active) — including the
+fork-import adoption described below — and the 0.4.9 tree re-ran green
+against virtax 0.1.30 on 2027-01-01 (all 28 scenarios,
+`ACCEPTANCE-OK`, rules 16 active), which is the build the provider now
+names as verified; 0.1.26 is only the warning threshold, not a
+verified build, and a cluster reporting only a bare build hash is
+treated as unknown rather than older.
 Earlier "not re-run since" caveats applied to the 0.4.5 through 0.4.8
 changes; the 0.1.30 run covers them.
 

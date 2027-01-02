@@ -3,12 +3,14 @@
 > **Unofficial community provider.** Not affiliated with, endorsed by, or
 > produced by virtax's developers; "virtax" is used to describe what the
 > provider manages. It tracks the cluster's public control API and is
-> verified against virtax **0.1.29** (clusters older than 0.1.26 warn at
-> configure time; 0.1.26–0.1.28 configure silently but are not what the
-> live runs verified — the live claims are author-reported). The full
-> suite re-ran green against virtax **0.1.30** on 2027-01-01 on the 0.4.9
-> tree — one scenario from a corrected scratch copy, see "Hackathon scope
-> and verification"). Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
+> verified against virtax **0.1.30 (rules 16)** (clusters older than
+> 0.1.26 warn at configure time; 0.1.26–0.1.28 configure silently but
+> are not what the live runs verified — the live claims are
+> author-reported). The full suite (all 28 scenarios) ran green against
+> virtax 0.1.30 on 2027-01-01 on the 0.4.9 tree; the one scenario that
+> run took from a corrected scratch copy has since been fixed in this
+> repo and re-ran green from the repo script on 2027-01-02 — see
+> "Hackathon scope and verification". Terraform 1.5+ is required; **OpenTofu 1.8+ works** — the provider
 > is a plain gRPC plugin and nothing in it is Terraform-specific, but the
 > CI matrix and the registry listing only cover Terraform.
 
@@ -142,15 +144,15 @@ reference is
   verify output whose exact bytes carry one is rejected before anything is
   proven.
 
-Verified against virtax **0.1.29 (rules 16)** on 2026-12-31, and again
-against virtax **0.1.30 (rules 16)** on 2027-01-01 — author-reported
-(one person ran the suite and wrote the result down; no logs retained): the
-live acceptance suite ran green end to end (all 28 scenarios,
-`ACCEPTANCE-OK`) plus a
+Verified against virtax **0.1.30 (rules 16)** on 2027-01-01 (the
+previous full run was virtax 0.1.29, rules 16, on 2026-12-31) —
+author-reported (one person ran the suite and wrote the result down; no
+logs retained): the live acceptance suite ran green end to end (all 28
+scenarios, `ACCEPTANCE-OK`) plus a
 full deterministic `virtax_proven_change` live cycle — prove, promote,
 no-op re-assert, replace with a re-prove, promote again, destroy with a clean
 inventory — run on the same cluster the same day (that scenario lives in
-`scripts/acceptance.sh`, as the suite's 25th of 27). The
+`scripts/acceptance.sh`, as the suite's 26th of 28). The
 provider
 stands at **10 resources and 6 data sources**; the scope and limits of that
 verification are below, in "Hackathon scope and verification".
@@ -199,13 +201,15 @@ objects by `id` or by `name`.
 
 Prerequisite: a running virtax cluster you can reach, with an API key
 (`vx key create`, or the operator key). Terraform 1.5+, OpenTofu 1.8+.
-The provider is verified against virtax **0.1.29**, and the full live
-suite re-ran green against virtax **0.1.30** on 2027-01-01 (that 0.1.30
-claim is author-reported — see "Hackathon scope and verification");
-clusters older than
-**0.1.26** warn at configure time (0.1.26–0.1.28 configure without a
-warning, but they are the warning's threshold, not verified builds — the
-live runs were on 0.1.29 and 0.1.30).
+The provider is verified against virtax **0.1.30 (rules 16)**: the full
+live suite (all 28 scenarios) ran green against it on 2027-01-01, after
+a full run against 0.1.29 on 2026-12-31 (both claims author-reported —
+see "Hackathon scope and verification"); clusters older than **0.1.26**
+warn at configure time (0.1.26–0.1.28 configure without a warning, but
+they are the warning's threshold, not verified builds — the live runs
+were on 0.1.29 and 0.1.30). A cluster that reports only a bare build
+hash instead of a version is treated as unknown, not older, and does
+not warn.
 
 ```hcl
 terraform {
@@ -353,9 +357,9 @@ The hackathon included verification work, with the following scope and limits:
   fake, not the real API: it covers 5 of the 10 resources end-to-end and cannot
   catch protocol or live-cluster behavior the fake got wrong.
 - The live acceptance suite,
-  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 27 scenario
+  [`scripts/acceptance.sh`](scripts/acceptance.sh) (currently 28 scenario
   sections including the demo stack and the full `virtax_proven_change`
-  live cycle as the suite's 25th), applies real resources against a cluster
+  live cycle as the suite's 26th), applies real resources against a cluster
   you provide and is run manually
   ([`.github/workflows/acceptance.yml`](.github/workflows/acceptance.yml)) —
   not on every push. Most scenarios end with a clean plan and a destroy;
@@ -402,15 +406,21 @@ The hackathon included verification work, with the following scope and limits:
   the CHANGELOG is author-reported: one person ran the suite, read the
   output and wrote the result down — no logs, recordings or other
   artifacts are retained, and nothing here was verified by a second
-  party or a machine.** One 0.1.30-suite scenario
-  (`unknown-env-egress`, added in `e13325e` after the last full run) is
-  unrunnable as committed: it plans a required variable that is never
-  set, so Terraform aborts before the provider's refusal can appear; the
-  run used a scratch copy of the suite whose version of that scenario
-  asserts the live-true behaviour instead (resolvable unknown env/egress
-  values plan clean — verified live with `uuid()` — and the refusal
-  itself is covered by unit tests); the repo script is unchanged and the
-  scenario still needs its own fix. Virtax 0.1.22+
+  party or a machine.** One scenario of that 2027-01-01 run needs its
+  history stated plainly: `unknown-env-egress` (added in `e13325e` after
+  the previous full run) was unrunnable as then committed — it planned a
+  required variable that was never set, so Terraform aborted before the
+  provider's behaviour could appear — and that run took the scenario
+  from a corrected scratch copy asserting the live-true behaviour
+  (resolvable unknown env/egress values plan clean, verified live with
+  `uuid()`; the refusal itself is covered by unit tests). That is
+  history, not the current state: the scenario has since been fixed in
+  this repo — the unknown now comes from a value made in the same apply,
+  so the plan shows it known after apply — and re-ran green from the
+  repo script against virtax 0.1.30 (rules 16) on 2027-01-02,
+  author-reported like every live claim here. The same re-run confirmed
+  the configure-time warning no longer fires on a cluster that reports
+  only a bare build hash. Virtax 0.1.22+
   refuses a fork whose boot disk does not descend from the point's; 0.3.9
   exposes the point's frozen `boot_disk`, so the fork recipe copies that.
 

@@ -56,10 +56,14 @@ deterministic test agent — no LLM, key, or network.
   `scenario` blocks in total, run green against the same cluster the same
   day, on the 0.4.9 tree, after the cluster's in-place upgrade from
   0.1.29; author-reported — one person ran the suite and wrote the result
-  down, no logs retained; the `unknown-env-egress` scenario ran from a
-  corrected scratch copy — see the README's "Hackathon scope and
-  verification" — and the previous full run was virtax 0.1.29 on
-  2026-12-31); the final inventory check compares every collection
+  down, no logs retained; in that 2027-01-01 run the
+  `unknown-env-egress` scenario ran from a corrected scratch copy
+  because the committed scenario was unrunnable — it has since been
+  fixed in the repo and re-ran green from the repo script against
+  virtax 0.1.30 on 2027-01-02, author-reported, as did the
+  bare-build-hash configure warning fix — see the README's "Hackathon
+  scope and verification" — and the previous full run was virtax
+  0.1.29 on 2026-12-31); the final inventory check compares every collection
   against the baseline taken before the run, so a leftover of any name
   fails it, not only `acc-`-prefixed ones — it does not require every
   inventory to be empty, only that the suite leaves nothing of its own
